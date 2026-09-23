@@ -1,0 +1,7 @@
+build*/
+out/
+data/*
+!data/README.md
+__pycache__/
+*.nsys-rep
+*.ncu-rep
