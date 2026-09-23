@@ -25,8 +25,13 @@ __device__ __forceinline__ T damping(int ix, int iz, const StepParams<T>& P) {
 }
 
 // (1 + e) p^{n+1} = 2 p^n - (1 - e) p^{n-1} + v^2 dt^2 lap(p^n),  e = eta dt / 2
+//
+// Outside the sponge e == 0 and the division drops out. The branch is
+// uniform for almost every warp, and it matters: fp64 division is a long
+// software sequence, and on GeForce parts fp64 runs at 1/64 rate.
 template <typename T>
 __device__ __forceinline__ T leapfrog(T p, T q, T v, T lap, T e) {
+    if (e == T(0)) return T(2) * p - q + v * lap;
     return (T(2) * p - (T(1) - e) * q + v * lap) / (T(1) + e);
 }
 
