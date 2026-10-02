@@ -48,7 +48,11 @@ Model decimate(const Model& m, int factor);
 
 // Smooth in slowness with a separable box filter applied `passes` times
 // (approximately Gaussian). This is the usual migration-velocity stand-in.
-Model smooth(const Model& m, int half_width, int passes = 3);
+// With keep_water, the water column (cells from the top that match the
+// surface velocity) is restored afterwards: the water velocity is always
+// known in practice, and blurring it makes the direct wave travel at the
+// wrong speed, so it no longer cancels when modelled data are subtracted.
+Model smooth(const Model& m, int half_width, int passes = 3, bool keep_water = false);
 
 // Copy the model into the padded grid, extending edge values into the sponge.
 std::vector<float> pad_velocity(const Grid& g, const Model& m);

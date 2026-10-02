@@ -66,7 +66,7 @@ void box_pass(std::vector<float>& a, int n_lines, int len, std::size_t line_stri
 
 }  // namespace
 
-Model smooth(const Model& m, int half_width, int passes) {
+Model smooth(const Model& m, int half_width, int passes, bool keep_water) {
     Model s = m;
     for (auto& x : s.v) x = 1.0f / x;  // work in slowness
     for (int p = 0; p < passes; ++p) {
@@ -74,6 +74,14 @@ Model smooth(const Model& m, int half_width, int passes) {
         box_pass(s.v, m.nz, m.nx, 1, m.nz, half_width);  // along x
     }
     for (auto& x : s.v) x = 1.0f / x;
+
+    if (keep_water) {
+        for (int ix = 0; ix < m.nx; ++ix) {
+            const float vw = m.at(ix, 0);
+            for (int iz = 0; iz < m.nz && std::fabs(m.at(ix, iz) - vw) < 1e-3f * vw; ++iz)
+                s.v[static_cast<std::size_t>(ix) * m.nz + iz] = vw;
+        }
+    }
     return s;
 }
 
