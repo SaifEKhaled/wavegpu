@@ -15,7 +15,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 import wavedata  # noqa: E402
 
-GPU_BACKENDS = ("naive", "shared", "stream")
+GPU_BACKENDS = ("naive", "shared", "stream", "fused")
 SIZES = ((97, 61), (130, 257), (301, 33))
 
 

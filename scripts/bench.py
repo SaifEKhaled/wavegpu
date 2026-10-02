@@ -15,7 +15,7 @@ import wavedata
 
 # 8192^2 needs ~0.8 GB; WSL2 on the test laptop only lets one process allocate ~640 MB.
 SIZES = (256, 512, 1024, 2048, 4096)
-BACKENDS = ("cpu", "naive", "shared", "stream")
+BACKENDS = ("cpu", "naive", "shared", "stream", "fused")
 
 
 def one(backend, n, double, steps, env):

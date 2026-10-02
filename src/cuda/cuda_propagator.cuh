@@ -24,7 +24,7 @@ public:
 
     // Raw access for RTM.
     const Grid& grid() const { return g_; }
-    const T* d_current() const { return cur_.get(); }
+    const T* d_current() const { return pending_ ? aux1_.get() : cur_.get(); }
     cudaStream_t stream() const { return stream_; }
 
     // Replace the injection traces (same points, same nt).
@@ -34,6 +34,8 @@ public:
 
 private:
     void launch_update();
+    void launch_fused(int it);
+    const T* current() const { return d_current(); }
 
     Grid g_;
     Backend kind_;
@@ -43,6 +45,12 @@ private:
     cudaStream_t stream_{};
 
     DeviceBuffer<T> vdt2_, cur_, prev_;
+    // Fused backend only: p^{n+1}, p^{n+2} land here, then get rotated in.
+    DeviceBuffer<T> aux1_, aux2_;
+    bool pending_ = false;  // aux1_ holds p^{it} for the current it
+    std::vector<float> inj_host_;
+    T src_scale_ = 0;
+    std::size_t inj_idx_host0_ = 0;       // v^2 dt^2 / (dx dz) at the single source
     DeviceBuffer<std::size_t> inj_idx_, rec_idx_;
     DeviceBuffer<float> inj_data_, seis_;
     int n_inj_, n_rec_;

@@ -183,3 +183,100 @@ __global__ void sample(const T* __restrict__ p, const std::size_t* __restrict__ 
 }
 
 }  // namespace wave
+
+namespace wave {
+
+// ---------------------------------------------------------------------------
+// v4: temporal blocking, two time steps per launch.
+//
+// The other kernels are pinned to the DRAM roofline: every step reads p^n,
+// p^{n-1}, v^2dt^2 and writes p^{n+1}, 16 B/cell in fp32. Fusing two steps
+// per pass cuts the compulsory traffic to (3 reads + 2 writes) / 2 steps =
+// 10 B/cell-step, at the cost of recomputing a ring of R cells around each
+// tile (overlapped tiling).
+//
+//   sp  : p^n     on the tile + 2R halo     (loaded from global)
+//   sq  : p^{n+1} on the tile + R halo      (computed, never re-read from DRAM)
+//   out : p^{n+1}, p^{n+2} on the tile only (written to separate buffers;
+//         writing in place would race with neighbours still reading halos)
+//
+// At most one source is supported (passed by value); the propagator falls back
+// to single steps when there are more.
+
+template <typename T>
+struct FusedSource {
+    long long idx = -1;  // padded linear index, -1 = none
+    T amp0 = 0, amp1 = 0;  // v^2 dt^2 / (dx dz) * f(t_n), f(t_{n+1})
+};
+
+template <typename T, int BZ, int BX>
+__global__ void __launch_bounds__(256)
+step_fused2(const T* __restrict__ p_prev, const T* __restrict__ p, const T* __restrict__ v,
+            T* __restrict__ out1, T* __restrict__ out2, StepParams<T> P, FusedSource<T> src) {
+    constexpr int Z1 = BZ + 2 * R, X1 = BX + 2 * R;
+    constexpr int Z2 = BZ + 4 * R, X2 = BX + 4 * R;
+    __shared__ T sp[X2][Z2];
+    __shared__ T sq[X1][Z1];
+
+    const int cz0 = R + blockIdx.x * BZ;  // first core cell (padded coords)
+    const int cx0 = R + blockIdx.y * BX;
+    const int tid = threadIdx.y * blockDim.x + threadIdx.x;
+    const int nthr = blockDim.x * blockDim.y;
+
+    auto updatable = [&](int gx, int gz) {
+        return gx >= R && gx < P.nx_pad - R && gz >= R && gz < P.nz_pad - R;
+    };
+
+    // 1. stage p^n with a 2R halo; outside the array counts as zero
+    for (int t = tid; t < X2 * Z2; t += nthr) {
+        const int r = t / Z2, c = t % Z2;
+        const int gx = cx0 - 2 * R + r, gz = cz0 - 2 * R + c;
+        const bool ok = gx >= 0 && gx < P.nx_pad && gz >= 0 && gz < P.pitch;
+        sp[r][c] = ok ? p[static_cast<std::size_t>(gx) * P.pitch + gz] : T(0);
+    }
+    __syncthreads();
+
+    // 2. p^{n+1} on the tile + R ring
+    for (int t = tid; t < X1 * Z1; t += nthr) {
+        const int r = t / Z1, c = t % Z1;
+        const int gx = cx0 - R + r, gz = cz0 - R + c;
+        T val = T(0);
+        if (updatable(gx, gz)) {
+            const int sr = r + R, sc = c + R;
+            const T ctr = sp[sr][sc];
+            T lap = (P.cz[0] + P.cx[0]) * ctr;
+#pragma unroll
+            for (int k = 1; k <= R; ++k) {
+                lap += P.cz[k] * (sp[sr][sc + k] + sp[sr][sc - k]);
+                lap += P.cx[k] * (sp[sr + k][sc] + sp[sr - k][sc]);
+            }
+            const std::size_t g = static_cast<std::size_t>(gx) * P.pitch + gz;
+            val = leapfrog(ctr, p_prev[g], v[g], lap, damping(gx, gz, P));
+            if (static_cast<long long>(g) == src.idx) val += src.amp0;
+        }
+        sq[r][c] = val;
+    }
+    __syncthreads();
+
+    // 3. p^{n+2} on the tile; also flush p^{n+1} for the tile
+    for (int t = tid; t < BX * BZ; t += nthr) {
+        const int r = t / BZ, c = t % BZ;
+        const int gx = cx0 + r, gz = cz0 + c;
+        if (!updatable(gx, gz)) continue;
+        const int qr = r + R, qc = c + R;
+        const T ctr = sq[qr][qc];
+        T lap = (P.cz[0] + P.cx[0]) * ctr;
+#pragma unroll
+        for (int k = 1; k <= R; ++k) {
+            lap += P.cz[k] * (sq[qr][qc + k] + sq[qr][qc - k]);
+            lap += P.cx[k] * (sq[qr + k][qc] + sq[qr - k][qc]);
+        }
+        const std::size_t g = static_cast<std::size_t>(gx) * P.pitch + gz;
+        T val = leapfrog(ctr, sp[r + 2 * R][c + 2 * R], v[g], lap, damping(gx, gz, P));
+        if (static_cast<long long>(g) == src.idx) val += src.amp1;
+        out1[g] = ctr;
+        out2[g] = val;
+    }
+}
+
+}  // namespace wave

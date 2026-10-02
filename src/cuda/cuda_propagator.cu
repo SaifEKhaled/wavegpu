@@ -9,6 +9,12 @@ namespace wave {
 constexpr int NAIVE_BZ = 32, NAIVE_BX = 8;
 constexpr int SHARED_BZ = 32, SHARED_BX = 16;
 constexpr int STREAM_BZ = 128, STREAM_NX = 32;
+// Fused tiles: shared memory is (BX+4R)(BZ+4R) + (BX+2R)(BZ+2R) elements.
+// Small tiles won the sweep (bench/fused_tiles.csv): the kernel is limited by
+// latency/occupancy, not by the extra halo traffic.
+template <typename T> struct FusedTile;
+template <> struct FusedTile<float> { static constexpr int BZ = 32, BX = 32; };
+template <> struct FusedTile<double> { static constexpr int BZ = 32, BX = 16; };
 
 template <typename T>
 CudaPropagator<T>::CudaPropagator(const Problem& pb, Backend kind)
@@ -32,6 +38,15 @@ CudaPropagator<T>::CudaPropagator(const Problem& pb, Backend kind)
     rec_idx_ = DeviceBuffer<std::size_t>(pb.rec_idx.size());
     rec_idx_.upload(pb.rec_idx.data(), pb.rec_idx.size());
     seis_ = DeviceBuffer<float>(static_cast<std::size_t>(nt_) * n_rec_);
+
+    if (kind_ == Backend::CudaFused) {
+        aux1_ = DeviceBuffer<T>(n);
+        aux2_ = DeviceBuffer<T>(n);
+        inj_host_ = pb.inj_data;
+        if (n_inj_ == 1) inj_idx_host0_ = pb.inj_idx[0];
+        if (n_inj_ == 1)
+            src_scale_ = static_cast<T>(double(vdt2[pb.inj_idx[0]]) / (g_.dx * g_.dz));
+    }
 
     for (int k = 0; k <= R; ++k) {
         params_.cz[k] = static_cast<T>(COEF[k] / (g_.dz * g_.dz));
@@ -57,6 +72,11 @@ template <typename T>
 void CudaPropagator<T>::reset() {
     CUDA_CHECK(cudaMemsetAsync(cur_.get(), 0, cur_.size() * sizeof(T), stream_));
     CUDA_CHECK(cudaMemsetAsync(prev_.get(), 0, prev_.size() * sizeof(T), stream_));
+    if (aux1_.size()) {
+        CUDA_CHECK(cudaMemsetAsync(aux1_.get(), 0, aux1_.size() * sizeof(T), stream_));
+        CUDA_CHECK(cudaMemsetAsync(aux2_.get(), 0, aux2_.size() * sizeof(T), stream_));
+    }
+    pending_ = false;
     if (seis_.size())
         CUDA_CHECK(cudaMemsetAsync(seis_.get(), 0, seis_.size() * sizeof(float), stream_));
 }
@@ -65,7 +85,7 @@ template <typename T>
 void CudaPropagator<T>::record(int it) {
     if (n_rec_ == 0) return;
     sample<<<(n_rec_ + 127) / 128, 128, 0, stream_>>>(
-        cur_.get(), rec_idx_.get(), seis_.get() + static_cast<std::size_t>(it) * n_rec_, n_rec_);
+        current(), rec_idx_.get(), seis_.get() + static_cast<std::size_t>(it) * n_rec_, n_rec_);
 }
 
 template <typename T>
@@ -77,7 +97,8 @@ void CudaPropagator<T>::launch_update() {
     const T* v = vdt2_.get();
 
     switch (kind_) {
-        case Backend::CudaNaive: {
+        case Backend::CudaNaive:
+        case Backend::CudaFused: {  // fused falls back to naive for single steps
             dim3 block(NAIVE_BZ, NAIVE_BX);
             dim3 grid((nz_upd + NAIVE_BZ - 1) / NAIVE_BZ, (nx_upd + NAIVE_BX - 1) / NAIVE_BX);
             step_naive<T><<<grid, block, 0, stream_>>>(p, q, v, params_);
@@ -103,7 +124,36 @@ void CudaPropagator<T>::launch_update() {
 }
 
 template <typename T>
+void CudaPropagator<T>::launch_fused(int it) {
+    constexpr int BZ = FusedTile<T>::BZ, BX = FusedTile<T>::BX;
+    const int nz_upd = g_.nz_pad - 2 * R;
+    const int nx_upd = g_.nx_pad - 2 * R;
+    FusedSource<T> src;
+    if (n_inj_ == 1) {
+        src.idx = static_cast<long long>(inj_idx_host0_);
+        src.amp0 = src_scale_ * static_cast<T>(inj_host_[it]);
+        src.amp1 = src_scale_ * static_cast<T>(inj_host_[it + 1]);
+    }
+    dim3 grid((nz_upd + BZ - 1) / BZ, (nx_upd + BX - 1) / BX);
+    step_fused2<T, BZ, BX><<<grid, dim3(32, 8), 0, stream_>>>(
+        prev_.get(), cur_.get(), vdt2_.get(), aux1_.get(), aux2_.get(), params_, src);
+}
+
+template <typename T>
 void CudaPropagator<T>::step(int it) {
+    if (kind_ == Backend::CudaFused) {
+        if (pending_) {  // p^{it+1} was computed by the previous launch
+            std::swap(prev_, aux1_);
+            std::swap(cur_, aux2_);
+            pending_ = false;
+            return;
+        }
+        if (it + 1 < nt_ && n_inj_ <= 1) {
+            launch_fused(it);
+            pending_ = true;
+            return;
+        }
+    }
     launch_update();
     if (n_inj_ > 0)
         inject<T><<<(n_inj_ + 127) / 128, 128, 0, stream_>>>(
@@ -129,7 +179,7 @@ template <typename T>
 std::vector<float> CudaPropagator<T>::wavefield() {
     synchronize();
     std::vector<T> full(cur_.size());
-    cur_.download(full.data(), full.size());
+    CUDA_CHECK(cudaMemcpy(full.data(), current(), full.size() * sizeof(T), cudaMemcpyDeviceToHost));
     std::vector<float> out(static_cast<std::size_t>(g_.nx) * g_.nz);
     for (int ix = 0; ix < g_.nx; ++ix)
         for (int iz = 0; iz < g_.nz; ++iz)
@@ -142,6 +192,7 @@ void CudaPropagator<T>::set_injection_data(const std::vector<float>& data) {
     if (data.size() != inj_data_.size()) throw std::invalid_argument("injection size mismatch");
     synchronize();
     inj_data_.upload(data.data(), data.size());
+    if (!inj_host_.empty()) inj_host_ = data;
 }
 
 template <typename T>
