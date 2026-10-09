@@ -41,7 +41,7 @@ def main():
         bytes_per_cell = 16 if prec == "fp32" else 32
         roof = args.triad_gbs / bytes_per_cell  # Gcell/s if only DRAM limited
         ax.axhline(roof, color=TEXT2, lw=1.2, ls=(0, (4, 3)))
-        ax.text(256, roof * 1.02, f"DRAM limit, {bytes_per_cell} B/cell at {args.triad_gbs:.0f} GB/s",
+        ax.text(256, roof * 1.02, f"GPU DRAM limit, {bytes_per_cell} B/cell at {args.triad_gbs:.0f} GB/s",
                 color=TEXT2, fontsize=9, va="bottom")
         ends = []
         for key, label, color in SERIES:
@@ -52,15 +52,18 @@ def main():
             ax.plot(xs, ys, color=color, lw=2, marker="o", ms=5, label=label,
                     markeredgecolor="white", markeredgewidth=1)
             ends.append([ys[-1], xs[-1], label])
-        # direct labels at line ends, nudged apart so they don't collide
-        ends.sort()
-        min_gap = roof * 0.055 if prec == "fp32" else roof * 0.09
-        for i in range(1, len(ends)):
-            if ends[i][0] - ends[i - 1][0] < min_gap:
-                ends[i][0] = ends[i - 1][0] + min_gap
-        for y, x, label in ends:
-            ax.annotate(label, (x, y), xytext=(8, 0), textcoords="offset points",
-                        va="center", fontsize=9, color=TEXT)
+        # fp32 lines end well apart: label them directly. fp64 lines overlap,
+        # so that panel gets a legend instead.
+        if prec == "fp32":
+            ends.sort()
+            min_gap = roof * 1.22 * 0.045
+            for i in range(1, len(ends)):
+                ends[i][0] = max(ends[i][0], ends[i - 1][0] + min_gap)
+            for y, x, label in ends:
+                ax.annotate(label, (x, y), xytext=(8, 0), textcoords="offset points",
+                            va="center", fontsize=9, color=TEXT)
+        else:
+            ax.legend(frameon=False, loc="center right", fontsize=9)
         ax.set_xscale("log", base=2)
         ax.set_xticks([256, 512, 1024, 2048, 4096])
         ax.set_xticklabels(["256²", "512²", "1024²", "2048²", "4096²"])
@@ -73,7 +76,6 @@ def main():
         ax.set_xlabel("grid size")
         ax.set_title(prec, loc="left", fontsize=11, color=TEXT)
     axs[0].set_ylabel("throughput (Gcell/s)")
-    axs[0].legend(frameon=False, loc="lower right", fontsize=9)
     fig.suptitle("2D acoustic update, 8th order, RTX 3050 Laptop vs i7-12700H",
                  x=0.01, ha="left", fontsize=12, color=TEXT)
 

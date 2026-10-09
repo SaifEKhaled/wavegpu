@@ -1,0 +1,186 @@
+# wavegpu
+
+2D acoustic wave propagation on the GPU, and reverse-time migration (RTM) of the
+Marmousi model on top of it. C++17/CUDA, with an OpenMP CPU reference that every
+kernel is checked against.
+
+I started this after the FEM wave-equation project for Numerical Methods for PDEs
+([nmpde-project](https://github.com/SaifEKhaled/nmpde-project)), mostly to find out
+what actually limits a stencil code on a GPU. The short answer is memory bandwidth.
+The longer answer is in the benchmarks below.
+
+![RTM image of Marmousi](docs/img/rtm_marmousi.png)
+
+*64 shots, 10 Hz Ricker, 7.5 m grid (1601 x 401), 3.5 s records. 130 s total on an
+RTX 3050 Laptop GPU.*
+
+## What it does
+
+- Solves `p_tt = v² ∇²p + s` with 8th-order central differences in space and
+  leapfrog in time. A quadratic sponge layer absorbs at the edges.
+- Has five interchangeable backends behind one `Propagator` interface:
+  `cpu` (OpenMP), and four CUDA kernels: `naive`, `shared` (shared-memory tiles),
+  `stream` (register streaming along x), and `fused` (two time steps per launch).
+- Runs RTM. Each shot is modelled on the true model and on a smoothed migration
+  model, and subtracting the two removes the direct wave. The residual is then
+  back-propagated and cross-correlated with the stored source wavefield. Snapshots
+  live in pinned host memory: 2 GB for the run above.
+
+## Is it correct?
+
+`tests/test_analytic.py` compares traces against the exact 2D Green's function
+for a point source (convolved with the Ricker wavelet; the 1/√ singularity goes
+away with τ = (r/c)·cosh s). Source in a homogeneous 2000 m/s medium, receivers at
+400/800/1200 m:
+
+| h | CFL | relative L2 error |
+|---|---|---|
+| 20 m | 0.5 | 7.8e-2 |
+| 10 m | 0.5 | 2.1e-2 |
+| 5 m | 0.5 | 5.1e-3 |
+| 10 m | 0.25 | 5.1e-3 |
+| 5 m | 0.25 | 1.2e-3 |
+
+Halving h at fixed CFL gives about 4x, so second order. Halving dt alone also
+gives about 4x. The leapfrog time error dominates; the 8th-order spatial error is
+well below it at these resolutions.
+
+`tests/test_backends.py` runs every CUDA kernel in fp32 and fp64 on grid sizes
+that don't divide any block size (97x61, 130x257, 301x33) through a layered model
+with a dipping interface, and compares against the CPU. fp32 agrees to ~1e-6
+relative. fp64 agrees to the float32 rounding of the output files.
+
+## Performance
+
+Hardware: RTX 3050 Laptop (GA107, 16 SMs, 1.5 MB L2, 192 GB/s theoretical) and an
+i7-12700H, under WSL2. `wavegpu bandwidth` measures 185 GB/s for a 3-read/1-write
+triad, the same access mix as one wave update. That's the ceiling used below.
+
+![throughput](docs/img/throughput.png)
+
+Gcell/s at 4096² (full sweep in [bench/results.csv](bench/results.csv)):
+
+| backend | fp32 | % of DRAM limit | fp64 |
+|---|---|---|---|
+| cpu, 8 threads | 2.37 | (CPU DRAM bound, ~38 GB/s) | 1.18 |
+| naive | 11.31 | 98% | 2.12 |
+| shared | 8.69 | 75% | 2.11 |
+| stream | 10.31 | 89% | 2.19 |
+| fused | 11.38 | 98%* | 1.47 |
+
+\* nominal 16 B/cell; the fused kernel moves less than that, see below.
+
+What I learned from these numbers:
+
+**The naive kernel is already at the roofline in fp32.** One update needs 16 bytes
+from DRAM (read p, p_prev, v²dt², write p_next), and 11.3 Gcell/s × 16 B = 181 GB/s.
+The other 16 neighbour reads per cell hit L1/L2. On Ampere the cache does the job that
+shared-memory tiling was invented for, so tiling only adds halo loads and
+`__syncthreads()`. Shared tiles came out 23% *slower*. Register streaming (the 2D
+version of the 2.5D blocking used in 3D seismic codes) gets closer, but still loses.
+I'd expect both to win in 3D, where the neighbours ±4 planes away don't fit in cache.
+
+**fp64 on a GeForce card is compute bound.** GA107 runs fp64 at 1/64 of fp32, so
+every kernel tops out far below the bandwidth limit and the laptop GPU is only
+about 1.8x the CPU. My first version was stuck at 1.23 Gcell/s. Most of that turned out to be
+the per-cell division by (1 + ηdt/2), which in fp64 is a long software sequence.
+Skipping it outside the sponge (a uniform branch for almost every warp) gave
+1.22 → 2.09 Gcell/s. In this regime the shared/stream kernels catch up with naive,
+because issuing fewer load instructions now matters.
+
+**Temporal blocking didn't pay off at large sizes.** The `fused` kernel does two
+time steps per launch with overlapped tiles: p^{n+1} stays in shared memory and is
+recomputed on a ring of R cells around each tile. That cuts compulsory traffic from
+16 to about 10 B/cell-step, yet at 4096² it only ties naive. Tile size mattered a
+lot (bench/fused_tiles.csv: 7.2 to 10.7 Gcell/s), and small tiles won, which
+points at latency and occupancy rather than bandwidth. My reading is that the
+recomputed halo and the extra shared-memory traffic eat the saving. I couldn't
+confirm that with Nsight Compute, because GPU performance counters are blocked
+under WSL2 by default.
+
+**It did pay off on small grids, for a different reason.** At 256² the fused kernel
+is 2.5x faster (6.7 vs 2.7 Gcell/s). A 256² step takes ~24 µs, which is about the
+kernel launch overhead, and fusing halves the launches. The decimated Marmousi grid
+is in this range, so this is a real effect, not a benchmark artefact. CUDA Graphs
+would be the cleaner fix.
+
+**CPU:** throughput saturates at 8 threads, around 2.2 to 2.8 Gcell/s (~40 GB/s,
+the laptop's DRAM). With all 20 hardware threads it *drops* to 0.3 Gcell/s:
+static scheduling over a mix of P-cores, E-cores and hyperthreads means every
+step waits for the slowest thread.
+
+## Two bugs worth writing down
+
+- **Denormals.** The first CPU version ran at 16 Mcell/s on 20 threads. The Ricker
+  tails and the sponge fill the grid with subnormal floats, and each one costs
+  around 100 cycles on x86. Setting FTZ/DAZ (what the GPU does by default in fp32),
+  and precomputing the sponge profile so the inner loop vectorises, made a real
+  shot 4.4x faster.
+- **`std::to_string(double)`** prints 6 decimals. `dt = 0.00069337` went into the
+  metadata as `0.000693`, so the analytic comparison drifted in time, and the error
+  *grew* as I refined dt. That looked like a broken scheme until I measured the
+  shift. Metadata is now written with `%.17g`.
+
+## Build and run
+
+Needs CMake ≥ 3.20, a C++17 compiler with OpenMP, and optionally the CUDA toolkit
+(tested with 12.6).
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86
+cmake --build build -j
+# CPU only: add -DWAVE_ENABLE_CUDA=OFF
+
+./scripts/get_marmousi.sh
+python -m pytest tests/
+
+# one shot, with wavefield snapshots
+./build/wavegpu forward --model data/vp_marmousi_bi --nx 1601 --nz 401 --dx 7.5 \
+    --vscale 1000 --f0 10 --tmax 3 --sx 4000 --sz 15 --rec-z 15 \
+    --backend naive --snap-every 400 --out out/shot
+
+# the RTM image above
+./build/wavegpu rtm --model data/vp_marmousi_bi --nx 1601 --nz 401 --dx 7.5 \
+    --vscale 1000 --f0 10 --tmax 3.5 --sz 15 --rec-z 15 --nshots 64 \
+    --snap-every 6 --smooth 20 --out out/rtm_full
+python scripts/plot_rtm.py out/rtm_full --save docs/img
+
+# benchmarks
+./build/wavegpu bandwidth
+python scripts/bench.py && python scripts/plot_bench.py bench/results.csv --triad-gbs 184.8
+```
+
+CI builds the CPU version and runs the analytic tests on GitHub's runners, which
+have no GPU. A second job compiles the CUDA code for sm_80/86/90 in the
+`nvidia/cuda` container.
+
+## Layout
+
+```
+include/wave/   grid layout, stencil coefficients, Problem/Model, Propagator interface
+src/            CPU reference, model handling, CLI
+src/cuda/       kernels.cuh (all update kernels), propagator, RTM, bandwidth probe
+tests/          analytic Green's function test, CUDA-vs-CPU test
+scripts/        benchmark sweep, plots, data download
+```
+
+## Limitations and what I'd do next
+
+- The sponge is simple but not great: a convolutional PML would absorb better
+  with a thinner layer.
+- RTM stores every k-th snapshot. Checkpointing, or saving only the boundary and
+  reconstructing the source wavefield backwards, would remove the memory cost.
+- Single GPU. Domain decomposition with MPI halo exchange (as in the deal.II
+  project) is the natural next step, then a 3D version, where the blocking
+  kernels should finally beat the naive one.
+- Profile the fused kernel with Nsight Compute on a machine where counters are
+  enabled, to check the occupancy explanation above.
+
+## References
+
+- Micikevicius, *3D finite difference computation on GPUs using CUDA*, GPGPU-2 (2009)
+- Baysal, Kosloff, Sherwood, *Reverse time migration*, Geophysics 48 (1983)
+- Cerjan et al., *A nonreflecting boundary condition for discrete acoustic and
+  elastic wave equations*, Geophysics 50 (1985)
+- Versteeg, *The Marmousi experience*, The Leading Edge 13 (1994). Model file
+  from the [Devito data repository](https://github.com/devitocodes/data).
