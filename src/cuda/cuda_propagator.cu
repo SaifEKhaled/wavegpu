@@ -257,7 +257,13 @@ std::string CudaPropagator<T>::name() const {
 template class CudaPropagator<float>;
 template class CudaPropagator<double>;
 
+std::unique_ptr<Propagator> make_mixed_propagator(const Problem& p, Backend b);
+
 std::unique_ptr<Propagator> make_cuda_propagator(const Problem& p, Backend b, bool use_double) {
+    if (b == Backend::CudaHalf || b == Backend::CudaHalfV) {
+        if (use_double) throw std::invalid_argument("--double makes no sense with fp16 storage");
+        return make_mixed_propagator(p, b);
+    }
     if (use_double) return std::make_unique<CudaPropagator<double>>(p, b);
     return std::make_unique<CudaPropagator<float>>(p, b);
 }

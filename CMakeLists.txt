@@ -36,6 +36,7 @@ if(WAVE_ENABLE_CUDA)
 
   add_library(wavecuda
     src/cuda/cuda_propagator.cu
+    src/cuda/half_propagator.cu
     src/cuda/bandwidth.cu
     src/cuda/rtm.cu)
   target_include_directories(wavecuda PUBLIC include)

@@ -8,7 +8,15 @@
 
 namespace wave {
 
-enum class Backend { Cpu, CudaNaive, CudaShared, CudaStream, CudaFused };
+enum class Backend {
+    Cpu,
+    CudaNaive,
+    CudaShared,
+    CudaStream,
+    CudaFused,
+    CudaHalfV,  // fp16 velocity, fp32 fields
+    CudaHalf,   // fp16 velocity and fields, fp32 arithmetic
+};
 
 Backend parse_backend(const std::string& s);
 std::string to_string(Backend b);

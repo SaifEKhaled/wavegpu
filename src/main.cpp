@@ -142,7 +142,9 @@ int cmd_bench(const Args& a) {
     const double cells = double(pb.grid.updated_cells()) * steps;
     const double mcells = cells / secs / 1e6;
     // Ideal traffic per cell: read p, p_prev, v^2dt^2, write p_next.
-    const double bytes_per_cell = 4.0 * (dbl ? 8 : 4);
+    double bytes_per_cell = 4.0 * (dbl ? 8 : 4);
+    if (be == Backend::CudaHalfV) bytes_per_cell = 14;
+    if (be == Backend::CudaHalf) bytes_per_cell = 8;
     const double gbs = cells * bytes_per_cell / secs / 1e9;
     const std::string label = to_string(be) + (a.flag("graphs") ? "+graphs" : "");
     std::printf("%s,%s,%d,%d,%d,%.6f,%.1f,%.1f\n", label.c_str(), dbl ? "fp64" : "fp32",
