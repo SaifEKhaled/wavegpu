@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -45,7 +46,8 @@ void usage() {
         "  --backend cpu|naive|shared|stream   --double\n"
         "  --f0 HZ --tmax S --cfl F --nb CELLS\n"
         "  --sx M --sz M --rec-z M --rec-dx M\n"
-        "  --snap-every N --out DIR\n");
+        "  --snap-every N --out DIR\n"
+        "  --graphs      replay the time loop as CUDA graphs (32 steps each)\n");
 }
 
 int cmd_forward(const Args& a) {
@@ -59,21 +61,26 @@ int cmd_forward(const Args& a) {
     make_dirs(out);
 
     auto prop = make_propagator(pb, be, dbl);
+    prop->set_use_graphs(a.flag("graphs"));
     std::printf("%s  grid %dx%d (padded %dx%d)  nt=%d dt=%.3g ms\n", prop->name().c_str(),
                 m.nx, m.nz, pb.grid.nx_pad, pb.grid.nz_pad, pb.nt, pb.dt * 1e3);
 
     prop->reset();
     const auto t0 = clk::now();
     int nsnap = 0;
-    for (int it = 0; it < pb.nt; ++it) {
-        prop->record(it);
-        if (snap_every > 0 && it % snap_every == 0 && it > 0) {
+    // Advance in chunks between snapshots so CUDA graphs (if enabled) get
+    // long uninterrupted runs.
+    for (int it = 0; it < pb.nt;) {
+        if (snap_every > 0 && it > 0 && it % snap_every == 0) {
             char name[64];
             std::snprintf(name, sizeof name, "/snap_%05d.bin", it);
             write_raw(out + name, prop->wavefield());
             ++nsnap;
         }
-        prop->step(it);
+        int next = pb.nt;
+        if (snap_every > 0) next = std::min(pb.nt, (it / snap_every + 1) * snap_every);
+        prop->advance(it, next - it);
+        it = next;
     }
     prop->synchronize();
     const double secs = std::chrono::duration<double>(clk::now() - t0).count();
@@ -117,16 +124,18 @@ int cmd_bench(const Args& a) {
     sp.cfl = 0.8;
     sp.rec_dx = 0;  // no receivers
     Problem pb = make_shot_problem(m, sp, nx * 10.0 / 2, nz * 10.0 / 2);
-    pb.nt = steps + 10;
+    constexpr int WARMUP = 64;
+    pb.nt = steps + WARMUP;
     pb.inj_data.assign(pb.nt, 0.0f);
 
     auto prop = make_propagator(pb, be, dbl);
+    prop->set_use_graphs(a.flag("graphs"));
     prop->reset();
-    for (int it = 0; it < 10; ++it) prop->step(it);  // warm-up
+    prop->advance(0, WARMUP);  // also captures the CUDA graph, if enabled
     prop->synchronize();
 
     const auto t0 = clk::now();
-    for (int it = 10; it < pb.nt; ++it) prop->step(it);
+    prop->advance(WARMUP, steps);
     prop->synchronize();
     const double secs = std::chrono::duration<double>(clk::now() - t0).count();
 
@@ -135,7 +144,8 @@ int cmd_bench(const Args& a) {
     // Ideal traffic per cell: read p, p_prev, v^2dt^2, write p_next.
     const double bytes_per_cell = 4.0 * (dbl ? 8 : 4);
     const double gbs = cells * bytes_per_cell / secs / 1e9;
-    std::printf("%s,%s,%d,%d,%d,%.6f,%.1f,%.1f\n", to_string(be).c_str(), dbl ? "fp64" : "fp32",
+    const std::string label = to_string(be) + (a.flag("graphs") ? "+graphs" : "");
+    std::printf("%s,%s,%d,%d,%d,%.6f,%.1f,%.1f\n", label.c_str(), dbl ? "fp64" : "fp32",
                 nx, nz, steps, secs, mcells, gbs);
     return 0;
 }

@@ -36,10 +36,10 @@ def layered(nx, nz, path):
     v.tofile(path)
 
 
-def shot(backend, nx, nz, model, out, double=False):
+def shot(backend, nx, nz, model, out, double=False, graphs=False):
     wavedata.run("forward", backend=backend, model=model, nx=nx, nz=nz, dx=10, f0=8,
                  tmax=0.6, nb=17, sx=nx * 5, sz=30, rec_z=30, rec_dx=10, double=double,
-                 snap_every=40, out=out)
+                 snap_every=40, graphs=graphs, out=out)
     meta, seis = wavedata.load(out)
     snap = wavedata.load_snap(out, 40, meta)
     return seis, snap
@@ -61,3 +61,20 @@ def test_matches_cpu(backend, nx, nz, double):
     tol = 1e-7 if double else 1e-5
     assert np.abs(seis - ref_seis).max() <= tol * np.abs(ref_seis).max()
     assert np.abs(snap - ref_snap).max() <= tol * np.abs(ref_snap).max()
+
+
+@pytest.mark.skipif(not has_cuda(), reason="built without CUDA")
+@pytest.mark.parametrize("backend", ("naive", "stream"))
+def test_graphs_bitwise_identical(backend):
+    """Graph replay launches the same kernels in the same order: results must
+    match the plain launches exactly, including source and receiver timing.
+    snap_every=40 is not a multiple of the 32-step graph, so the remainder
+    path between graph launches is exercised too."""
+    nx, nz = 130, 257
+    with tempfile.TemporaryDirectory() as d:
+        model = os.path.join(d, "v.bin")
+        layered(nx, nz, model)
+        a = shot(backend, nx, nz, model, os.path.join(d, "plain"))
+        b = shot(backend, nx, nz, model, os.path.join(d, "graph"), graphs=True)
+    assert np.array_equal(a[0], b[0])
+    assert np.array_equal(a[1], b[1])

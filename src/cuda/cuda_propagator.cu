@@ -65,6 +65,8 @@ CudaPropagator<T>::CudaPropagator(const Problem& pb, Backend kind)
 template <typename T>
 CudaPropagator<T>::~CudaPropagator() {
     cudaStreamSynchronize(stream_);
+    for (auto& g : graphs_)
+        if (g) cudaGraphExecDestroy(g);
     cudaStreamDestroy(stream_);
 }
 
@@ -159,6 +161,58 @@ void CudaPropagator<T>::step(int it) {
         inject<T><<<(n_inj_ + 127) / 128, 128, 0, stream_>>>(
             prev_.get(), vdt2_.get(), inj_idx_.get(), inj_data_.get(), n_inj_, it, inv_cell_);
     std::swap(cur_, prev_);
+}
+
+template <typename T>
+cudaGraphExec_t CudaPropagator<T>::capture_graph() {
+    cudaGraph_t graph;
+    CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal));
+    for (int k = 0; k < GRAPH_STEPS; ++k) {
+        if (n_rec_ > 0)
+            sample_at<T><<<(n_rec_ + 127) / 128, 128, 0, stream_>>>(
+                cur_.get(), rec_idx_.get(), seis_.get(), n_rec_, d_it_.get());
+        launch_update();
+        if (n_inj_ > 0)
+            inject_at<T><<<(n_inj_ + 127) / 128, 128, 0, stream_>>>(
+                prev_.get(), vdt2_.get(), inj_idx_.get(), inj_data_.get(), n_inj_, d_it_.get(),
+                inv_cell_);
+        bump<<<1, 1, 0, stream_>>>(d_it_.get());
+        std::swap(cur_, prev_);
+    }
+    CUDA_CHECK(cudaStreamEndCapture(stream_, &graph));
+    cudaGraphExec_t exec;
+    CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
+    CUDA_CHECK(cudaGraphDestroy(graph));
+    return exec;
+}
+
+template <typename T>
+void CudaPropagator<T>::advance(int it0, int n) {
+    // The fused kernel keeps host-side state between steps; leave it alone.
+    if (!use_graphs_ || kind_ == Backend::CudaFused || n < GRAPH_STEPS) {
+        Propagator::advance(it0, n);
+        return;
+    }
+    if (!d_it_.size()) d_it_ = DeviceBuffer<int>(1);
+
+    // Kernel arguments are baked into the graph, so pick the one that was
+    // captured with the current buffer arrangement (or capture it now).
+    const int slot = (graph_key_[0] == nullptr || graph_key_[0] == cur_.get()) ? 0 : 1;
+    if (!graphs_[slot]) {
+        graph_key_[slot] = cur_.get();
+        graphs_[slot] = capture_graph();
+    }
+
+    int it = it0;
+    const int host_it = it0;
+    CUDA_CHECK(cudaMemcpyAsync(d_it_.get(), &host_it, sizeof(int), cudaMemcpyHostToDevice,
+                               stream_));
+    for (; it + GRAPH_STEPS <= it0 + n; it += GRAPH_STEPS)
+        CUDA_CHECK(cudaGraphLaunch(graphs_[slot], stream_));
+    for (; it < it0 + n; ++it) {
+        record(it);
+        step(it);
+    }
 }
 
 template <typename T>

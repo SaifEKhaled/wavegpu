@@ -18,6 +18,8 @@ public:
     void record(int it) override;
     void step(int it) override;
     void synchronize() override;
+    void advance(int it0, int n) override;
+    void set_use_graphs(bool on) override { use_graphs_ = on; }
     std::vector<float> seismogram() override;
     std::vector<float> wavefield() override;
     std::string name() const override;
@@ -35,6 +37,7 @@ public:
 private:
     void launch_update();
     void launch_fused(int it);
+    cudaGraphExec_t capture_graph();
     const T* current() const { return d_current(); }
 
     Grid g_;
@@ -54,6 +57,14 @@ private:
     DeviceBuffer<std::size_t> inj_idx_, rec_idx_;
     DeviceBuffer<float> inj_data_, seis_;
     int n_inj_, n_rec_;
+
+    // CUDA Graphs: GRAPH_STEPS steps per launch. The step count is even, so the
+    // cur/prev buffers end where they started; one graph per buffer parity.
+    static constexpr int GRAPH_STEPS = 32;
+    bool use_graphs_ = false;
+    DeviceBuffer<int> d_it_;
+    cudaGraphExec_t graphs_[2] = {nullptr, nullptr};
+    const T* graph_key_[2] = {nullptr, nullptr};
 };
 
 }  // namespace wave

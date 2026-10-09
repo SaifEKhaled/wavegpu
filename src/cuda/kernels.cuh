@@ -175,6 +175,27 @@ __global__ void inject(T* __restrict__ q, const T* __restrict__ v,
     q[i] += v[i] * inv_cell * static_cast<T>(data[static_cast<std::size_t>(it) * n + j]);
 }
 
+// Graph-friendly variants: the time index lives in device memory and is
+// bumped by a 1-thread kernel, so one captured graph serves every time window.
+template <typename T>
+__global__ void inject_at(T* __restrict__ q, const T* __restrict__ v,
+                          const std::size_t* __restrict__ idx, const float* __restrict__ data,
+                          int n, const int* __restrict__ it, T inv_cell) {
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= n) return;
+    const std::size_t i = idx[j];
+    q[i] += v[i] * inv_cell * static_cast<T>(data[static_cast<std::size_t>(*it) * n + j]);
+}
+
+template <typename T>
+__global__ void sample_at(const T* __restrict__ p, const std::size_t* __restrict__ idx,
+                          float* __restrict__ seis, int n, const int* __restrict__ it) {
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j < n) seis[static_cast<std::size_t>(*it) * n + j] = static_cast<float>(p[idx[j]]);
+}
+
+__global__ inline void bump(int* it) { ++*it; }
+
 template <typename T>
 __global__ void sample(const T* __restrict__ p, const std::size_t* __restrict__ idx,
                        float* __restrict__ out, int n) {

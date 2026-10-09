@@ -28,6 +28,15 @@ public:
     virtual void step(int it) = 0;          // update + inject
     virtual void synchronize() {}
 
+    // record + step for it0 .. it0+n-1. Backends may batch this (CUDA Graphs).
+    virtual void advance(int it0, int n) {
+        for (int it = it0; it < it0 + n; ++it) {
+            record(it);
+            step(it);
+        }
+    }
+    virtual void set_use_graphs(bool) {}
+
     virtual std::vector<float> seismogram() = 0;  // nt x n_rec, time-major
     virtual std::vector<float> wavefield() = 0;   // current p^n, physical grid only
 

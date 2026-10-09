@@ -35,10 +35,7 @@ std::unique_ptr<Propagator> make_propagator(const Problem& p, Backend b, bool us
 
 std::vector<float> run_forward(Propagator& prop, int nt) {
     prop.reset();
-    for (int it = 0; it < nt; ++it) {
-        prop.record(it);
-        prop.step(it);
-    }
+    prop.advance(0, nt);
     prop.synchronize();
     return prop.seismogram();
 }
