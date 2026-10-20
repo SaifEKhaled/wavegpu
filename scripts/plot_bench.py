@@ -17,6 +17,7 @@ SERIES = [
     ("shared", "shared tiles", "#00b894"),
     ("stream", "register streaming", "#f2a600"),
     ("fused", "fused 2-step", "#ee7fac"),
+    ("half", "fp16 storage", "#008a17"),
 ]
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 
@@ -44,11 +45,13 @@ def main():
         ax.text(256, roof * 1.02, f"GPU DRAM limit, {bytes_per_cell} B/cell at {args.triad_gbs:.0f} GB/s",
                 color=TEXT2, fontsize=9, va="bottom")
         ends = []
+        top = roof
         for key, label, color in SERIES:
             pts = sorted(data.get((key, prec), []))
             if not pts:
                 continue
             xs, ys = zip(*pts)
+            top = max(top, max(ys))
             ax.plot(xs, ys, color=color, lw=2, marker="o", ms=5, label=label,
                     markeredgecolor="white", markeredgewidth=1)
             ends.append([ys[-1], xs[-1], label])
@@ -56,7 +59,7 @@ def main():
         # so that panel gets a legend instead.
         if prec == "fp32":
             ends.sort()
-            min_gap = roof * 1.22 * 0.045
+            min_gap = top * 1.15 * 0.06
             for i in range(1, len(ends)):
                 ends[i][0] = max(ends[i][0], ends[i - 1][0] + min_gap)
             for y, x, label in ends:
@@ -68,13 +71,13 @@ def main():
         ax.set_xticks([256, 512, 1024, 2048, 4096])
         ax.set_xticklabels(["256²", "512²", "1024²", "2048²", "4096²"])
         ax.set_xlim(200, 9000)
-        ax.set_ylim(0, roof * 1.22)
+        ax.set_ylim(0, top * 1.15 if prec == "fp32" else roof * 1.22)
         ax.grid(axis="y", color=GRID, lw=0.8)
         ax.set_axisbelow(True)
         for s in ("top", "right"):
             ax.spines[s].set_visible(False)
         ax.set_xlabel("grid size")
-        ax.set_title(prec, loc="left", fontsize=11, color=TEXT)
+        ax.set_title(f"{prec} arithmetic", loc="left", fontsize=11, color=TEXT)
     axs[0].set_ylabel("throughput (Gcell/s)")
     fig.suptitle("2D acoustic update, 8th order, RTX 3050 Laptop vs i7-12700H",
                  x=0.01, ha="left", fontsize=12, color=TEXT)
