@@ -128,8 +128,25 @@ ulp of p it is rounded away. Against the exact solution at h = 10 m:
 So fp16 storage is fine near the stability limit and useless with small time steps.
 The field is stored scaled by 1024 to keep it out of the fp16 subnormal range;
 that part is not the problem. `tests/test_mixed.py` pins down both regimes.
-Storing only the velocity in fp16 (`halfv`, 14 B/cell) is harmless (error
-5.1e-3 → 7.3e-3) and gives +10%.
+Storing only the velocity in fp16 (`halfv`, 14 B/cell) gives +10%, and its
+error is usually close to fp32 (5.1e-3 → 7.3e-3 at CFL 0.25), but not always:
+
+![error vs time step](docs/img/cfl_sweep.png)
+
+Sweeping the time step (`scripts/cfl_sweep.py`, [bench/cfl_sweep.csv](bench/cfl_sweep.csv)):
+
+- **fp32 and fp64 agree to three digits everywhere** and follow the dt² line of
+  leapfrog down to 1.7e-4. The 8th-order space error is below that, so on this
+  problem double precision buys nothing, and on a GeForce card it costs 5x.
+- **fp16 velocity is erratic, not noisy.** What gets rounded is the coefficient
+  v²dt². Halving dt multiplies it by exactly 4, which doesn't change its fp16
+  mantissa, so CFLs that differ by a factor of 2 round the same way. Here 0.05,
+  0.1, 0.2, 0.4 and 0.8 happen to round exactly and sit on fp32's curve; 0.15,
+  0.3 and 0.6 all round v²dt² up by 0.035%, a wave speed 0.018% too fast. That
+  is a 0.1 ms travel-time error at 1.2 km, and it adds the same ~6e-3 to the
+  misfit at all three (4.6x the fp32 error at CFL 0.15).
+- **fp16 fields work only above CFL ≈ 0.4** and diverge (error 161, then NaN)
+  below 0.15: the regime where most of the update is rounded away.
 
 **CUDA graphs fix the small-grid problem properly.** Capturing 32 steps per graph
 (the time index lives in device memory, so one capture serves every window) takes
@@ -190,6 +207,7 @@ python scripts/animate.py out/anim --model data/vp_marmousi_bi --vscale 1000 \
 python scripts/bench.py && python scripts/plot_bench.py bench/results.csv --triad-gbs 184.8
 ./build/wavegpu bench --backend half --n 4096 --steps 300
 ./build/wavegpu bench --backend naive --n 256 --steps 2000 --graphs
+python scripts/cfl_sweep.py        # accuracy vs time step, all precisions (~1 min)
 ```
 
 CI builds the CPU version and runs the analytic tests on GitHub's runners, which
