@@ -10,8 +10,8 @@ jobs:
     # the analytic tests against it. The CUDA-vs-CPU tests skip themselves.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install numpy scipy pytest
@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: apt-get update && apt-get install -y --no-install-recommends cmake g++
       - name: build
         run: |
