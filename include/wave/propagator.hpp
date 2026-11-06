@@ -16,6 +16,7 @@ enum class Backend {
     CudaFused,
     CudaHalfV,  // fp16 velocity, fp32 fields
     CudaHalf,   // fp16 velocity and fields, fp32 arithmetic
+    CudaHalfD,  // fp16 p and p^n - p^{n-1}
 };
 
 Backend parse_backend(const std::string& s);

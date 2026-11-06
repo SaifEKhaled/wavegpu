@@ -28,6 +28,7 @@ def sweep(backend):
         ("fp32", dict(backend=backend)),
         ("fp16 velocity", dict(backend="halfv")),
         ("fp16 fields", dict(backend="half")),
+        ("fp16 fields, delta form", dict(backend="halfd")),
     ]
     rows = []
     for name, kw in runs:
@@ -45,9 +46,10 @@ def plot(rows, path):
     import matplotlib.pyplot as plt
 
     colors = {"fp64": "#191919", "fp32": "#257de0", "fp16 velocity": "#8a63d2",
-              "fp16 fields": "#f47230"}
+              "fp16 fields": "#f47230", "fp16 fields, delta form": "#00a37a"}
     styles = {"fp64": dict(lw=1.2, ls="--"), "fp32": dict(lw=2),
-              "fp16 velocity": dict(lw=2), "fp16 fields": dict(lw=2)}
+              "fp16 velocity": dict(lw=2), "fp16 fields": dict(lw=2),
+              "fp16 fields, delta form": dict(lw=2)}
     fig, ax = plt.subplots(figsize=(7.5, 4.2), constrained_layout=True)
     for name in colors:
         r = [x for x in rows if x["precision"] == name]

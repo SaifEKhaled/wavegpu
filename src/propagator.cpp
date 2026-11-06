@@ -12,8 +12,9 @@ Backend parse_backend(const std::string& s) {
     if (s == "fused") return Backend::CudaFused;
     if (s == "halfv") return Backend::CudaHalfV;
     if (s == "half") return Backend::CudaHalf;
+    if (s == "halfd") return Backend::CudaHalfD;
     throw std::invalid_argument("unknown backend '" + s +
-                                "' (cpu|naive|shared|stream|fused|halfv|half)");
+                                "' (cpu|naive|shared|stream|fused|halfv|half|halfd)");
 }
 
 std::string to_string(Backend b) {
@@ -25,6 +26,7 @@ std::string to_string(Backend b) {
         case Backend::CudaFused: return "fused";
         case Backend::CudaHalfV: return "halfv";
         case Backend::CudaHalf: return "half";
+        case Backend::CudaHalfD: return "halfd";
     }
     return "?";
 }

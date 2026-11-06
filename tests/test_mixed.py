@@ -29,3 +29,8 @@ def test_fp16_fields_break_down_at_small_dt():
     # 2p - p_prev + v^2 dt^2 lap(p) - p is below half an fp16 ulp of p and is
     # rounded away. If this ever passes with a small error, the README is wrong.
     assert misfit("half", 10.0, cfl=0.25) > 0.2
+
+
+@pytest.mark.parametrize("cfl, bound", [(0.5, 3e-2), (0.25, 2e-2), (0.1, 1.5e-2)])
+def test_delta_form_survives_small_dt(cfl, bound):
+    assert misfit("halfd", 10.0, cfl=cfl) < bound

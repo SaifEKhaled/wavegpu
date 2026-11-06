@@ -145,6 +145,7 @@ int cmd_bench(const Args& a) {
     double bytes_per_cell = 4.0 * (dbl ? 8 : 4);
     if (be == Backend::CudaHalfV) bytes_per_cell = 14;
     if (be == Backend::CudaHalf) bytes_per_cell = 8;
+    if (be == Backend::CudaHalfD) bytes_per_cell = 10;
     const double gbs = cells * bytes_per_cell / secs / 1e9;
     const std::string label = to_string(be) + (a.flag("graphs") ? "+graphs" : "");
     std::printf("%s,%s,%d,%d,%d,%.6f,%.1f,%.1f\n", label.c_str(), dbl ? "fp64" : "fp32",

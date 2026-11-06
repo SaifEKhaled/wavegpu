@@ -260,7 +260,7 @@ template class CudaPropagator<double>;
 std::unique_ptr<Propagator> make_mixed_propagator(const Problem& p, Backend b);
 
 std::unique_ptr<Propagator> make_cuda_propagator(const Problem& p, Backend b, bool use_double) {
-    if (b == Backend::CudaHalf || b == Backend::CudaHalfV) {
+    if (b == Backend::CudaHalf || b == Backend::CudaHalfV || b == Backend::CudaHalfD) {
         if (use_double) throw std::invalid_argument("--double makes no sense with fp16 storage");
         return make_mixed_propagator(p, b);
     }
