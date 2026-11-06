@@ -22,11 +22,12 @@ RTX 3050 Laptop GPU.*
 
 - Solves `p_tt = v² ∇²p + s` with 8th-order central differences in space and
   leapfrog in time. A quadratic sponge layer absorbs at the edges.
-- Has seven interchangeable backends behind one `Propagator` interface:
+- Has eight interchangeable backends behind one `Propagator` interface:
   `cpu` (OpenMP); four fp32/fp64 CUDA kernels: `naive`, `shared` (shared-memory
   tiles), `stream` (register streaming along x), `fused` (two time steps per launch);
-  and two mixed-precision ones that store data in fp16 but compute in fp32:
-  `halfv` (velocity only) and `half` (everything, `__half2` vectorised).
+  and three mixed-precision ones that store data in fp16 but compute in fp32:
+  `halfv` (velocity only), `half` (everything, `__half2` vectorised) and `halfd`
+  (p and p^n − p^{n−1}).
 - Can replay the time loop as CUDA graphs (`--graphs`), 32 steps per graph.
 - Runs RTM. Each shot is modelled on the true model and on a smoothed migration
   model, and subtracting the two removes the direct wave. The residual is then
@@ -60,22 +61,27 @@ relative. fp64 agrees to the float32 rounding of the output files.
 ## Performance
 
 Hardware: RTX 3050 Laptop (GA107, 16 SMs, 1.5 MB L2, 192 GB/s theoretical) and an
-i7-12700H, under WSL2. `wavegpu bandwidth` measures 185 GB/s for a 3-read/1-write
-triad, the same access mix as one wave update. That's the ceiling used below.
+i7-12700H, native Ubuntu 24.04 (driver 620, CUDA 12.6). `wavegpu bandwidth` measures
+185 GB/s for a 3-read/1-write triad, the same access mix as one wave update. That's
+the ceiling used below.
+
+I first benchmarked under WSL2 ([bench/results_wsl2.csv](bench/results_wsl2.csv)).
+Large grids are the same natively; small grids and the CPU are not.
 
 ![throughput](docs/img/throughput.png)
 
-Gcell/s at 4096² (full sweep in [bench/results.csv](bench/results.csv)):
+Gcell/s at 4096² (full sweep up to 8192² in [bench/results.csv](bench/results.csv)):
 
 | backend | bytes/cell | fp32 compute | % of DRAM limit | fp64 compute |
 |---|---|---|---|---|
-| cpu, 8 threads | 16 | 2.50 | (CPU DRAM bound, ~40 GB/s) | 1.14 |
-| naive | 16 | 11.31 | 98% | 2.11 |
-| shared | 16 | 8.70 | 75% | 2.10 |
-| stream | 16 | 10.30 | 89% | 2.19 |
-| fused | ~10* | 11.35 | (98% at 16 B) | 1.47 |
-| halfv | 14 | 12.45 | 94% | n/a |
-| half | 8 | **19.84** | 86% | n/a |
+| cpu, 8 threads | 16 | 2.81 | (CPU DRAM bound, ~45 GB/s) | 1.29 |
+| naive | 16 | 11.31 | 98% | 2.12 |
+| shared | 16 | 8.69 | 75% | 2.12 |
+| stream | 16 | 10.32 | 89% | 2.20 |
+| fused | ~10* | 11.06 | (96% at 16 B) | 1.48 |
+| halfv | 14 | 12.38 | 94% | n/a |
+| half | 8 | **19.37** | 84% | n/a |
+| halfd | 10 | 17.84 | **97%** | n/a |
 
 \* compulsory traffic per step; see the temporal blocking note below.
 
@@ -104,13 +110,12 @@ recomputed on a ring of R cells around each tile. That cuts compulsory traffic f
 lot (bench/fused_tiles.csv: 7.2 to 10.7 Gcell/s), and small tiles won, which
 points at latency and occupancy rather than bandwidth. My reading is that the
 recomputed halo and the extra shared-memory traffic eat the saving. I couldn't
-confirm that with Nsight Compute, because GPU performance counters are blocked
-under WSL2 by default.
+confirm that with Nsight Compute: GPU performance counters are blocked under
+WSL2, and on native Linux the driver still restricts them to admin users
+(`RmProfilingAdminOnly`).
 
-**It did pay off on small grids, for a different reason.** At 256² the fused kernel
-is 2.4x faster (7.2 vs 3.0 Gcell/s). A 256² step takes ~20 µs, which is about the
-kernel launch overhead under WSL2, and fusing halves the launches. CUDA graphs
-(below) turned out to be the cleaner fix.
+**The small-grid win was WSL2.** At 256² fused was 2.4x faster than naive under
+WSL2 (launches cost ~20 µs there). Natively both run at 8.1 Gcell/s.
 
 **Fewer bytes is the only real way past the wall: fp16 storage.** With fields and
 velocity stored as fp16 (arithmetic still fp32) a cell costs 8 bytes instead of 16.
@@ -126,6 +131,18 @@ ulp of p it is rounded away. Against the exact solution at h = 10 m:
 | fp16 storage | 2.4e-2 | **0.72** |
 
 So fp16 storage is fine near the stability limit and useless with small time steps.
+
+**Storing p and d = p^n − p^{n−1} (`halfd`) fixes most of that.** With
+`2p − p_prev` each rounding error ends up in the velocity and keeps growing;
+storing d separately avoids it. 10 B/cell, 17.8 Gcell/s:
+
+| | CFL 0.5 | CFL 0.25 | CFL 0.1 |
+|---|---|---|---|
+| fp32 | 2.1e-2 | 5.1e-3 | 7.8e-4 |
+| `half` | 2.4e-2 | 0.72 | 161 |
+| `halfd` | 2.4e-2 | **1.1e-2** | **7.8e-3** |
+
+Below CFL ≈ 0.4 it flattens out around 1e-2 (rounding of p) instead of diverging.
 The field is stored scaled by 1024 to keep it out of the fp16 subnormal range;
 that part is not the problem. `tests/test_mixed.py` pins down both regimes.
 Storing only the velocity in fp16 (`halfv`, 14 B/cell) gives +10%, and its
@@ -148,16 +165,16 @@ Sweeping the time step (`scripts/cfl_sweep.py`, [bench/cfl_sweep.csv](bench/cfl_
 - **fp16 fields work only above CFL ≈ 0.4** and diverge (error 161, then NaN)
   below 0.15: the regime where most of the update is rounded away.
 
-**CUDA graphs fix the small-grid problem properly.** Capturing 32 steps per graph
-(the time index lives in device memory, so one capture serves every window) takes
-the naive kernel at 256² from 2.8 to 8.9 Gcell/s, 3.2x, and does nothing from
-1024² up, as expected if launch overhead was the issue ([bench/graphs.csv](bench/graphs.csv)).
-The output is bitwise identical to plain launches.
+**CUDA graphs** (32 steps per graph) took a 256² step from 31 to 9.8 µs under
+WSL2 ([bench/graphs_wsl2.csv](bench/graphs_wsl2.csv)). Natively it's 10.7 vs
+10.4 µs ([bench/graphs.csv](bench/graphs.csv)), so they mostly fixed a WSL2
+problem. Output is bitwise identical either way.
 
-**CPU:** throughput saturates at 8 threads, around 2.2 to 2.8 Gcell/s (~40 GB/s,
-the laptop's DRAM). With all 20 hardware threads it *drops* to 0.3 Gcell/s:
-static scheduling over a mix of P-cores, E-cores and hyperthreads means every
-step waits for the slowest thread.
+**CPU:** best at 12 threads (4.2 Gcell/s at 2048²). All 20 threads give 1.9 to
+3.0 Gcell/s because of the P/E-core mix; under WSL2 it was 0.3.
+
+**8192²** didn't fit under WSL2 (~640 MB per process). Naive fp32 drops to 10.4
+Gcell/s there, probably L2 misses on the x-neighbours (one row is 32 KB).
 
 ## Two bugs worth writing down
 
@@ -206,6 +223,7 @@ python scripts/animate.py out/anim --model data/vp_marmousi_bi --vscale 1000 \
 ./build/wavegpu bandwidth
 python scripts/bench.py && python scripts/plot_bench.py bench/results.csv --triad-gbs 184.8
 ./build/wavegpu bench --backend half --n 4096 --steps 300
+./build/wavegpu bench --backend halfd --n 4096 --steps 300
 ./build/wavegpu bench --backend naive --n 256 --steps 2000 --graphs
 python scripts/cfl_sweep.py        # accuracy vs time step, all precisions (~1 min)
 ```
@@ -219,7 +237,7 @@ have no GPU. A second job compiles the CUDA code for sm_80/86/90 in the
 ```
 include/wave/   grid layout, stencil coefficients, Problem/Model, Propagator interface
 src/            CPU reference, model handling, CLI
-src/cuda/       kernels.cuh (fp32/fp64 kernels), half_propagator.cu (fp16 storage),
+src/cuda/       kernels.cuh (fp32/fp64 kernels), half_propagator.cu (fp16 storage, delta form),
                 propagator + CUDA graphs, RTM, bandwidth probe
 tests/          analytic Green's function test, CUDA-vs-CPU, graphs, fp16 regimes
 scripts/        benchmark sweep, plots, data download
@@ -234,11 +252,8 @@ scripts/        benchmark sweep, plots, data download
 - Single GPU. Domain decomposition with MPI halo exchange (as in the deal.II
   project) is the natural next step, then a 3D version, where the blocking
   kernels should finally beat the naive one.
-- fp16 storage with a compensated update (keep the rounding error of p in a
-  second fp16 array, or store p^n − p^{n−1} instead of p^{n−1}) might make small
-  time steps work, at 12 B/cell.
-- Profile the fused kernel with Nsight Compute on a machine where counters are
-  enabled, to check the occupancy explanation above.
+- Remove `halfd`'s 1e-2 floor by keeping p's rounding error in a third array.
+- Profile the fused kernel with Nsight Compute (needs `NVreg_RestrictProfilingToAdminUsers=0`).
 
 ## References
 

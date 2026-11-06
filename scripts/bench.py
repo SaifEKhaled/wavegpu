@@ -13,9 +13,8 @@ import subprocess
 
 import wavedata
 
-# 8192^2 needs ~0.8 GB; WSL2 on the test laptop only lets one process allocate ~640 MB.
-SIZES = (256, 512, 1024, 2048, 4096)
-BACKENDS = ("cpu", "naive", "shared", "stream", "fused", "halfv", "half")
+SIZES = (256, 512, 1024, 2048, 4096, 8192)
+BACKENDS = ("cpu", "naive", "shared", "stream", "fused", "halfv", "half", "halfd")
 
 
 def one(backend, n, double, steps, env):
@@ -45,7 +44,7 @@ def main():
                 for n in SIZES:
                     if backend == "cpu" and n > args.max_cpu_n:
                         continue
-                    if double and backend in ("half", "halfv"):
+                    if double and backend in ("half", "halfv", "halfd"):
                         continue
                     steps = max(20, min(4000, int(3e9 / (n * n))))
                     if backend == "cpu" or double:

@@ -18,6 +18,7 @@ SERIES = [
     ("stream", "register streaming", "#f2a600"),
     ("fused", "fused 2-step", "#ee7fac"),
     ("half", "fp16 storage", "#008a17"),
+    ("halfd", "fp16, delta form", "#8a63d2"),
 ]
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 
@@ -41,7 +42,7 @@ def main():
     for ax, prec in zip(axs, ("fp32", "fp64")):
         bytes_per_cell = 16 if prec == "fp32" else 32
         roof = args.triad_gbs / bytes_per_cell  # Gcell/s if only DRAM limited
-        ax.axhline(roof, color=TEXT2, lw=1.2, ls=(0, (4, 3)))
+        ax.hlines(roof, 200, 9500, color=TEXT2, lw=1.2, ls=(0, (4, 3)))
         ax.text(256, roof * 1.02, f"GPU DRAM limit, {bytes_per_cell} B/cell at {args.triad_gbs:.0f} GB/s",
                 color=TEXT2, fontsize=9, va="bottom")
         ends = []
@@ -68,9 +69,9 @@ def main():
         else:
             ax.legend(frameon=False, loc="center right", fontsize=9)
         ax.set_xscale("log", base=2)
-        ax.set_xticks([256, 512, 1024, 2048, 4096])
-        ax.set_xticklabels(["256²", "512²", "1024²", "2048²", "4096²"])
-        ax.set_xlim(200, 9000)
+        ax.set_xticks([256, 512, 1024, 2048, 4096, 8192])
+        ax.set_xticklabels(["256²", "512²", "1024²", "2048²", "4096²", "8192²"])
+        ax.set_xlim(200, 18000)
         ax.set_ylim(0, top * 1.15 if prec == "fp32" else roof * 1.22)
         ax.grid(axis="y", color=GRID, lw=0.8)
         ax.set_axisbelow(True)
