@@ -103,4 +103,20 @@ double sponge_eta_max(double vmax, int nb, double h, double r0) {
     return 3.0 * vmax * std::log(1.0 / r0) / (2.0 * nb * h);
 }
 
+void cpml_profile(int n_pad, int nb, double h, double vmax, double f0, double dt,
+                  std::vector<float>& a, std::vector<float>& b) {
+    const double d0 = 3.0 * vmax * std::log(1.0 / 1e-4) / (2.0 * nb * h);
+    const double alpha_max = M_PI * f0;
+    a.assign(n_pad, 0.0f);
+    b.assign(n_pad, 0.0f);
+    for (int i = 0; i < n_pad; ++i) {
+        const double r = std::sqrt(sponge_1d(i, n_pad, nb));
+        if (r <= 0) continue;
+        const double d = d0 * r * r, alpha = alpha_max * (1.0 - r);
+        const double bb = std::exp(-(d + alpha) * dt);
+        b[i] = static_cast<float>(bb);
+        a[i] = static_cast<float>(d / (d + alpha) * (bb - 1.0));
+    }
+}
+
 }  // namespace wave

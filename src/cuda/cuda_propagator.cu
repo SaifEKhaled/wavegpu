@@ -59,6 +59,33 @@ CudaPropagator<T>::CudaPropagator(const Problem& pb, Backend kind)
     params_.nb = g_.nb;
     inv_cell_ = static_cast<T>(1.0 / (g_.dx * g_.dz));
 
+    if (pb.cpml()) {
+        if (kind_ == Backend::CudaFused)
+            throw std::invalid_argument("--boundary cpml is not supported by the fused backend");
+        cpml_ = true;
+        auto up = [](DeviceBuffer<float>& d, const std::vector<float>& h) {
+            d = DeviceBuffer<float>(h.size());
+            d.upload(h.data(), h.size());
+        };
+        up(pml_ax_, pb.pml_ax);
+        up(pml_bx_, pb.pml_bx);
+        up(pml_az_, pb.pml_az);
+        up(pml_bz_, pb.pml_bz);
+        for (auto* b : {&psix_, &psiz_, &zetx_, &zetz_}) *b = DeviceBuffer<T>(n);
+        for (int k = 0; k <= R; ++k) {
+            pml_x_.c[k] = params_.cx[k];
+            pml_z_.c[k] = params_.cz[k];
+            pml_x_.d1[k] = static_cast<T>(D1[k] / g_.dx);
+            pml_z_.d1[k] = static_cast<T>(D1[k] / g_.dz);
+        }
+        for (auto* q : {&pml_x_, &pml_z_}) {
+            q->pitch = g_.pitch;
+            q->nx_pad = g_.nx_pad;
+            q->nz_pad = g_.nz_pad;
+            q->w = g_.nb + R;
+        }
+    }
+
     reset();
 }
 
@@ -78,6 +105,8 @@ void CudaPropagator<T>::reset() {
         CUDA_CHECK(cudaMemsetAsync(aux1_.get(), 0, aux1_.size() * sizeof(T), stream_));
         CUDA_CHECK(cudaMemsetAsync(aux2_.get(), 0, aux2_.size() * sizeof(T), stream_));
     }
+    for (auto* b : {&psix_, &psiz_, &zetx_, &zetz_})
+        if (b->size()) CUDA_CHECK(cudaMemsetAsync(b->get(), 0, b->size() * sizeof(T), stream_));
     pending_ = false;
     if (seis_.size())
         CUDA_CHECK(cudaMemsetAsync(seis_.get(), 0, seis_.size() * sizeof(float), stream_));
@@ -123,6 +152,24 @@ void CudaPropagator<T>::launch_update() {
         default:
             throw std::logic_error("not a CUDA backend");
     }
+    if (cpml_) launch_pml();
+}
+
+template <typename T>
+void CudaPropagator<T>::launch_pml() {
+    const T* p = cur_.get();
+    T* q = prev_.get();
+    const int band = 2 * (g_.nb + R);
+    const dim3 block(32, 8);
+    // psi before the correction: the correction reads its derivative
+    const dim3 gx((g_.nz_pad - 2 * R + 31) / 32, (band + 7) / 8);
+    const dim3 gz((band + 31) / 32, (g_.nx_pad - 2 * R + 7) / 8);
+    pml_psi<T, 0><<<gx, block, 0, stream_>>>(p, psix_.get(), pml_ax_.get(), pml_bx_.get(), pml_x_);
+    pml_psi<T, 1><<<gz, block, 0, stream_>>>(p, psiz_.get(), pml_az_.get(), pml_bz_.get(), pml_z_);
+    pml_corr<T, 0><<<gx, block, 0, stream_>>>(p, q, vdt2_.get(), psix_.get(), zetx_.get(),
+                                              pml_ax_.get(), pml_bx_.get(), pml_x_);
+    pml_corr<T, 1><<<gz, block, 0, stream_>>>(p, q, vdt2_.get(), psiz_.get(), zetz_.get(),
+                                              pml_az_.get(), pml_bz_.get(), pml_z_);
 }
 
 template <typename T>
@@ -261,6 +308,7 @@ std::unique_ptr<Propagator> make_mixed_propagator(const Problem& p, Backend b);
 
 std::unique_ptr<Propagator> make_cuda_propagator(const Problem& p, Backend b, bool use_double) {
     if (b == Backend::CudaHalf || b == Backend::CudaHalfV || b == Backend::CudaHalfD) {
+        if (p.cpml()) throw std::invalid_argument("--boundary cpml needs an fp32/fp64 backend");
         if (use_double) throw std::invalid_argument("--double makes no sense with fp16 storage");
         return make_mixed_propagator(p, b);
     }

@@ -21,7 +21,7 @@ RTX 3050 Laptop GPU.*
 ## What it does
 
 - Solves `p_tt = v² ∇²p + s` with 8th-order central differences in space and
-  leapfrog in time. A quadratic sponge layer absorbs at the edges.
+  leapfrog in time. Edges absorb with a quadratic sponge or a CPML (`--boundary cpml`).
 - Has eight interchangeable backends behind one `Propagator` interface:
   `cpu` (OpenMP); four fp32/fp64 CUDA kernels: `naive`, `shared` (shared-memory
   tiles), `stream` (register streaming along x), `fused` (two time steps per launch);
@@ -178,6 +178,23 @@ problem. Output is bitwise identical either way.
 **8192²** didn't fit under WSL2 (~640 MB per process). Naive fp32 drops to 10.4
 Gcell/s there, probably L2 misses on the x-neighbours (one row is 32 KB).
 
+## Absorbing boundaries
+
+The sponge needs a thick layer. Comparing traces against the same shot in a box
+large enough that nothing comes back (relative L2, homogeneous 2000 m/s, 15 Hz):
+
+| layer | 5 cells | 10 | 20 | 40 | 60 |
+|---|---|---|---|---|---|
+| sponge | 26% | 11% | 3.9% | 1.7% | 0.78% |
+| CPML | 0.23% | **0.052%** | 0.022% | 0.013% | |
+
+The CPML is the second-order form from Pasalic & McGarry (2010): two memory
+variables per direction, updated by separate kernels on the boundary strips
+only, so the interior kernels don't change and it works with `cpu`, `naive`,
+`shared`, `stream` and CUDA graphs. On a Marmousi-sized grid (1601 x 401) a
+10-cell CPML costs 92 µs per step against 85 µs for a 60-cell sponge, so it's
+a bit slower for 15x less reflection. 20 s runs at CFL 0.9 stay stable.
+
 ## Two bugs worth writing down
 
 - **Denormals.** The first CPU version ran at 16 Mcell/s on 20 threads. The Ricker
@@ -247,8 +264,7 @@ scripts/        benchmark sweep, plots, data download
 
 ## Limitations and what I'd do next
 
-- The sponge is simple but not great: a convolutional PML would absorb better
-  with a thinner layer.
+- Fuse the four CPML kernels into one; they're most of its cost on small grids.
 - RTM stores every k-th snapshot. Checkpointing, or saving only the boundary and
   reconstructing the source wavefield backwards, would remove the memory cost.
 - Single GPU. Domain decomposition with MPI halo exchange (as in the deal.II
@@ -260,6 +276,8 @@ scripts/        benchmark sweep, plots, data download
 
 - Micikevicius, *3D finite difference computation on GPUs using CUDA*, GPGPU-2 (2009)
 - Baysal, Kosloff, Sherwood, *Reverse time migration*, Geophysics 48 (1983)
+- Pasalic, McGarry, *Convolutional perfectly matched layer for isotropic and
+  anisotropic acoustic wave equations*, SEG Expanded Abstracts (2010)
 - Cerjan et al., *A nonreflecting boundary condition for discrete acoustic and
   elastic wave equations*, Geophysics 50 (1985)
 - Versteeg, *The Marmousi experience*, The Leading Edge 13 (1994). Model file

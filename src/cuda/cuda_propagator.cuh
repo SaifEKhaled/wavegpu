@@ -5,6 +5,7 @@
 
 #include "cuda_util.cuh"
 #include "kernels.cuh"
+#include "pml.cuh"
 #include "wave/propagator.hpp"
 
 namespace wave {
@@ -36,6 +37,7 @@ public:
 
 private:
     void launch_update();
+    void launch_pml();
     void launch_fused(int it);
     cudaGraphExec_t capture_graph();
     const T* current() const { return d_current(); }
@@ -57,6 +59,11 @@ private:
     DeviceBuffer<std::size_t> inj_idx_, rec_idx_;
     DeviceBuffer<float> inj_data_, seis_;
     int n_inj_, n_rec_;
+
+    bool cpml_ = false;
+    PmlParams<T> pml_x_{}, pml_z_{};
+    DeviceBuffer<float> pml_ax_, pml_bx_, pml_az_, pml_bz_;
+    DeviceBuffer<T> psix_, psiz_, zetx_, zetz_;
 
     // CUDA Graphs: GRAPH_STEPS steps per launch. The step count is even, so the
     // cur/prev buffers end where they started; one graph per buffer parity.

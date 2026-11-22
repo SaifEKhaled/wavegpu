@@ -14,6 +14,7 @@ struct SurveyParams {
     double sx = 0, sz = 0;        // source position [m]
     double rec_z = 0;             // receiver depth [m]
     double rec_dx = 0;            // receiver spacing [m], 0 = no receivers
+    bool cpml = false;            // CPML instead of the sponge
 };
 
 Model model_from_args(const Args& a);

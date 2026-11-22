@@ -23,6 +23,9 @@ constexpr double C3 = 8.0 / 315.0;
 constexpr double C4 = -1.0 / 560.0;
 constexpr double COEF[R + 1] = {C0, C1, C2, C3, C4};
 
+// 8th order first derivative: f'(x) ~ (1/h) sum dk (f(x+kh) - f(x-kh))
+constexpr double D1[R + 1] = {0.0, 4.0 / 5.0, -1.0 / 5.0, 4.0 / 105.0, -1.0 / 280.0};
+
 // Largest eigenvalue magnitude of the 1D stencil (its symbol at k*h = pi).
 // Leapfrog is stable when dt^2 * v^2 * lambda_max <= 4.
 inline double stencil_symbol_max() {

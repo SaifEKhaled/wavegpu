@@ -17,6 +17,10 @@ struct Problem {
     int nt = 0;
     double eta_max = 0;  // sponge strength at the outer edge [1/s]
 
+    // CPML memory-variable coefficients per padded column/row; empty = sponge.
+    std::vector<float> pml_ax, pml_bx, pml_az, pml_bz;
+    bool cpml() const { return !pml_ax.empty(); }
+
     // Injection points (one for a normal shot, many for the receiver side of
     // RTM). data is time-major: data[it * n_inj + j].
     std::vector<std::size_t> inj_idx;
@@ -59,5 +63,9 @@ std::vector<float> pad_velocity(const Grid& g, const Model& m);
 
 // Sponge strength from the usual PML-style estimate for reflection coeff R0.
 double sponge_eta_max(double vmax, int nb, double h, double r0 = 1e-3);
+
+// CPML coefficients a, b for one dimension of the padded grid (Pasalic & McGarry 2010).
+void cpml_profile(int n_pad, int nb, double h, double vmax, double f0, double dt,
+                  std::vector<float>& a, std::vector<float>& b);
 
 }  // namespace wave

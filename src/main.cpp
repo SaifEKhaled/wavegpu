@@ -44,7 +44,7 @@ void usage() {
         "\n"
         "run options:\n"
         "  --backend cpu|naive|shared|stream   --double\n"
-        "  --f0 HZ --tmax S --cfl F --nb CELLS\n"
+        "  --f0 HZ --tmax S --cfl F --nb CELLS --boundary sponge|cpml\n"
         "  --sx M --sz M --rec-z M --rec-dx M\n"
         "  --snap-every N --out DIR\n"
         "  --graphs      replay the time loop as CUDA graphs (32 steps each)\n");
@@ -123,6 +123,7 @@ int cmd_bench(const Args& a) {
     sp.tmax = 1.0;
     sp.cfl = 0.8;
     sp.rec_dx = 0;  // no receivers
+    sp.cpml = a.get("boundary", "sponge") == "cpml";
     Problem pb = make_shot_problem(m, sp, nx * 10.0 / 2, nz * 10.0 / 2);
     constexpr int WARMUP = 64;
     pb.nt = steps + WARMUP;

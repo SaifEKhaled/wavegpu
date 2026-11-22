@@ -52,6 +52,17 @@ public:
         ez_.resize(g_.nz_pad);
         for (int i = 0; i < g_.nx_pad; ++i) ex_[i] = half * sponge_1d(i, g_.nx_pad, g_.nb);
         for (int i = 0; i < g_.nz_pad; ++i) ez_[i] = half * sponge_1d(i, g_.nz_pad, g_.nb);
+        if (p.cpml()) {
+            ax_.assign(p.pml_ax.begin(), p.pml_ax.end());
+            bx_.assign(p.pml_bx.begin(), p.pml_bx.end());
+            az_.assign(p.pml_az.begin(), p.pml_az.end());
+            bz_.assign(p.pml_bz.begin(), p.pml_bz.end());
+            for (auto* f : {&psix_, &psiz_, &zetx_, &zetz_}) f->assign(n, T(0));
+            for (int k = 1; k <= R; ++k) {
+                dx1_[k] = static_cast<T>(D1[k] / g_.dx);
+                dz1_[k] = static_cast<T>(D1[k] / g_.dz);
+            }
+        }
         enable_flush_to_zero();
         inv_cell_ = static_cast<T>(1.0 / (g_.dx * g_.dz));
     }
@@ -60,6 +71,7 @@ public:
         std::fill(cur_.begin(), cur_.end(), T(0));
         std::fill(prev_.begin(), prev_.end(), T(0));
         std::fill(seis_.begin(), seis_.end(), 0.0f);
+        for (auto* f : {&psix_, &psiz_, &zetx_, &zetz_}) std::fill(f->begin(), f->end(), T(0));
     }
 
     void record(int it) override {
@@ -92,6 +104,8 @@ public:
             }
         }
 
+        if (!ax_.empty()) pml_terms(p, q, v);
+
         const std::size_t ni = inj_idx_.size();
         for (std::size_t j = 0; j < ni; ++j) {
             const std::size_t i = inj_idx_[j];
@@ -101,6 +115,59 @@ public:
     }
 
     std::vector<float> seismogram() override { return seis_; }
+
+    // CPML terms, added to q after the normal update
+    void pml_terms(const T* p, T* q, const T* v) {
+        const int pitch = g_.pitch, nxp = g_.nx_pad, nzp = g_.nz_pad;
+        const int edge = g_.nb + R;
+        auto in_x = [&](int ix) { return ax_[ix] != 0.0f; };
+        auto in_z = [&](int iz) { return az_[iz] != 0.0f; };
+        auto near = [&](int i, int n) { return i < edge + R || i >= n - edge - R; };
+
+#pragma omp parallel for schedule(static)
+        for (int ix = R; ix < nxp - R; ++ix)
+            for (int iz = R; iz < nzp - R; ++iz) {
+                const std::size_t i = static_cast<std::size_t>(ix) * pitch + iz;
+                if (in_x(ix)) {
+                    T d = 0;
+                    for (int k = 1; k <= R; ++k) d += dx1_[k] * (p[i + k * pitch] - p[i - k * pitch]);
+                    psix_[i] = bx_[ix] * psix_[i] + ax_[ix] * d;
+                }
+                if (in_z(iz)) {
+                    T d = 0;
+                    for (int k = 1; k <= R; ++k) d += dz1_[k] * (p[i + k] - p[i - k]);
+                    psiz_[i] = bz_[iz] * psiz_[i] + az_[iz] * d;
+                }
+            }
+
+#pragma omp parallel for schedule(static)
+        for (int ix = R; ix < nxp - R; ++ix)
+            for (int iz = R; iz < nzp - R; ++iz) {
+                const bool nx = near(ix, nxp), nz = near(iz, nzp);
+                if (!nx && !nz) continue;
+                const std::size_t i = static_cast<std::size_t>(ix) * pitch + iz;
+                T corr = 0;
+                if (nx) {
+                    T pxx = cx_[0] * p[i], dpsi = 0;
+                    for (int k = 1; k <= R; ++k) {
+                        pxx += cx_[k] * (p[i + k * pitch] + p[i - k * pitch]);
+                        dpsi += dx1_[k] * (psix_[i + k * pitch] - psix_[i - k * pitch]);
+                    }
+                    if (in_x(ix)) zetx_[i] = bx_[ix] * zetx_[i] + ax_[ix] * (pxx + dpsi);
+                    corr += dpsi + zetx_[i];
+                }
+                if (nz) {
+                    T pzz = cz_[0] * p[i], dpsi = 0;
+                    for (int k = 1; k <= R; ++k) {
+                        pzz += cz_[k] * (p[i + k] + p[i - k]);
+                        dpsi += dz1_[k] * (psiz_[i + k] - psiz_[i - k]);
+                    }
+                    if (in_z(iz)) zetz_[i] = bz_[iz] * zetz_[i] + az_[iz] * (pzz + dpsi);
+                    corr += dpsi + zetz_[i];
+                }
+                q[i] += v[i] * corr;
+            }
+    }
 
     std::vector<float> wavefield() override {
         std::vector<float> out(static_cast<std::size_t>(g_.nx) * g_.nz);
@@ -124,6 +191,9 @@ private:
 
     std::vector<T> vdt2_, cur_, prev_;
     std::vector<T> ex_, ez_;  // eta*dt/2 profiles
+    std::vector<float> ax_, bx_, az_, bz_;
+    std::vector<T> psix_, psiz_, zetx_, zetz_;
+    T dx1_[R + 1] = {}, dz1_[R + 1] = {};
     std::vector<float> seis_;
     T cz_[R + 1], cx_[R + 1];
     T inv_cell_;

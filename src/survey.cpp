@@ -36,6 +36,10 @@ SurveyParams survey_from_args(const Args& a, const Model& m) {
     sp.sz = a.num("sz", 2 * m.dz);
     sp.rec_z = a.num("rec-z", sp.sz);
     sp.rec_dx = a.num("rec-dx", m.dx);
+    const std::string boundary = a.get("boundary", "sponge");
+    if (boundary != "sponge" && boundary != "cpml")
+        throw std::invalid_argument("--boundary must be sponge or cpml");
+    sp.cpml = boundary == "cpml";
 
     // Points-per-wavelength check: the Ricker spectrum is negligible above ~2.5 f0.
     const double ppw = m.vmin() / (2.5 * sp.f0) / std::max(m.dx, m.dz);
@@ -61,7 +65,12 @@ Problem make_shot_problem(const Model& m, const SurveyParams& sp, double sx, dou
     pb.dt = sp.dt > 0 ? sp.dt : sp.cfl * limit;
     if (pb.dt > limit) throw std::runtime_error("dt above stability limit");
     pb.nt = static_cast<int>(std::ceil(sp.tmax / pb.dt)) + 1;
-    pb.eta_max = sponge_eta_max(vmax, sp.nb, std::min(m.dx, m.dz));
+    if (sp.cpml) {
+        cpml_profile(pb.grid.nx_pad, sp.nb, m.dx, vmax, sp.f0, pb.dt, pb.pml_ax, pb.pml_bx);
+        cpml_profile(pb.grid.nz_pad, sp.nb, m.dz, vmax, sp.f0, pb.dt, pb.pml_az, pb.pml_bz);
+    } else {
+        pb.eta_max = sponge_eta_max(vmax, sp.nb, std::min(m.dx, m.dz));
+    }
 
     const int six = to_cell(sx, m.dx, m.nx), siz = to_cell(sz, m.dz, m.nz);
     pb.inj_idx = {pb.grid.idx(six, siz)};
