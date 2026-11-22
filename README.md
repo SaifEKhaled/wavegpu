@@ -142,7 +142,9 @@ storing d separately avoids it. 10 B/cell, 17.8 Gcell/s:
 | `half` | 2.4e-2 | 0.72 | 161 |
 | `halfd` | 2.4e-2 | **1.1e-2** | **7.8e-3** |
 
-Below CFL ≈ 0.4 it flattens out around 1e-2 (rounding of p) instead of diverging.
+Below CFL ≈ 0.4 it flattens out around 1e-2 instead of diverging. Carrying p's
+rounding error in a third fp16 array only got that to 7.6e-3 at CFL 0.25 and 4.8e-3
+at 0.1, at 14 B/cell, which is worse than `halfv` at the same traffic, so I dropped it.
 The field is stored scaled by 1024 to keep it out of the fp16 subnormal range;
 that part is not the problem. `tests/test_mixed.py` pins down both regimes.
 Storing only the velocity in fp16 (`halfv`, 14 B/cell) gives +10%, and its
@@ -252,7 +254,6 @@ scripts/        benchmark sweep, plots, data download
 - Single GPU. Domain decomposition with MPI halo exchange (as in the deal.II
   project) is the natural next step, then a 3D version, where the blocking
   kernels should finally beat the naive one.
-- Remove `halfd`'s 1e-2 floor by keeping p's rounding error in a third array.
 - Profile the fused kernel with Nsight Compute (needs `NVreg_RestrictProfilingToAdminUsers=0`).
 
 ## References
