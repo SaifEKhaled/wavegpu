@@ -2,6 +2,7 @@
 // kernels are checked against, so it favours clarity over speed.
 
 #include <algorithm>
+#include <cstring>
 #include <utility>
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -50,7 +51,7 @@ public:
         const T half = static_cast<T>(0.5 * p.eta_max * p.dt);
         ex_.resize(g_.nx_pad);
         ez_.resize(g_.nz_pad);
-        for (int i = 0; i < g_.nx_pad; ++i) ex_[i] = half * sponge_1d(i, g_.nx_pad, g_.nb);
+        for (int i = 0; i < g_.nx_pad; ++i) ex_[i] = half * sponge_1d(i + g_.x0, g_.nx_glob, g_.nb);
         for (int i = 0; i < g_.nz_pad; ++i) ez_[i] = half * sponge_1d(i, g_.nz_pad, g_.nb);
         if (p.cpml()) {
             ax_.assign(p.pml_ax.begin(), p.pml_ax.end());
@@ -115,6 +116,14 @@ public:
     }
 
     std::vector<float> seismogram() override { return seis_; }
+
+    std::size_t value_size() const override { return sizeof(T); }
+    void get_columns(int ix0, int n, void* out) override {
+        std::memcpy(out, cur_.data() + std::size_t(ix0) * g_.pitch, std::size_t(n) * g_.pitch * sizeof(T));
+    }
+    void set_columns(int ix0, int n, const void* in) override {
+        std::memcpy(cur_.data() + std::size_t(ix0) * g_.pitch, in, std::size_t(n) * g_.pitch * sizeof(T));
+    }
 
     // CPML terms, added to q after the normal update
     void pml_terms(const T* p, T* q, const T* v) {

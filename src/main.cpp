@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "wave/io.hpp"
+#include "wave/parallel.hpp"
 #include "wave/propagator.hpp"
 #include "wave/ricker.hpp"
 #include "wave/survey.hpp"
@@ -60,12 +61,15 @@ int cmd_forward(const Args& a) {
     const std::string out = a.get("out", "out/forward");
     make_dirs(out);
 
-    auto prop = make_propagator(pb, be, dbl);
-    prop->set_use_graphs(a.flag("graphs"));
-    std::printf("%s  grid %dx%d (padded %dx%d)  nt=%d dt=%.3g ms\n", prop->name().c_str(),
-                m.nx, m.nz, pb.grid.nx_pad, pb.grid.nz_pad, pb.nt, pb.dt * 1e3);
+    const Comm c = world();
+    auto prop = make_parallel_propagator(pb, be, dbl);
+    prop->set_use_graphs(a.flag("graphs") && c.size == 1);
+    if (c.root())
+        std::printf("%s  grid %dx%d (padded %dx%d)  nt=%d dt=%.3g ms\n", prop->name().c_str(),
+                    m.nx, m.nz, pb.grid.nx_pad, pb.grid.nz_pad, pb.nt, pb.dt * 1e3);
 
     prop->reset();
+    barrier();
     const auto t0 = clk::now();
     int nsnap = 0;
     // Advance in chunks between snapshots so CUDA graphs (if enabled) get
@@ -74,7 +78,8 @@ int cmd_forward(const Args& a) {
         if (snap_every > 0 && it > 0 && it % snap_every == 0) {
             char name[64];
             std::snprintf(name, sizeof name, "/snap_%05d.bin", it);
-            write_raw(out + name, prop->wavefield());
+            const auto snap = prop->wavefield();
+            if (c.root()) write_raw(out + name, snap);
             ++nsnap;
         }
         int next = pb.nt;
@@ -83,12 +88,15 @@ int cmd_forward(const Args& a) {
         it = next;
     }
     prop->synchronize();
-    const double secs = std::chrono::duration<double>(clk::now() - t0).count();
+    const double secs =
+        max_over_ranks(std::chrono::duration<double>(clk::now() - t0).count());
     const double mcells = double(pb.grid.updated_cells()) * pb.nt / secs / 1e6;
+    const auto seis = prop->seismogram();
+    if (!c.root()) return 0;
     std::printf("elapsed %.3f s   %.1f Mcell/s%s\n", secs, mcells,
                 nsnap ? "  (includes snapshot I/O)" : "");
 
-    write_raw(out + "/seis.bin", prop->seismogram());
+    write_raw(out + "/seis.bin", seis);
     write_meta(out + "/meta.json",
                {{"nx", std::to_string(m.nx)},
                 {"nz", std::to_string(m.nz)},
@@ -129,16 +137,22 @@ int cmd_bench(const Args& a) {
     pb.nt = steps + WARMUP;
     pb.inj_data.assign(pb.nt, 0.0f);
 
-    auto prop = make_propagator(pb, be, dbl);
-    prop->set_use_graphs(a.flag("graphs"));
+    const Comm c = world();
+    auto prop = make_parallel_propagator(pb, be, dbl);
+    prop->set_use_graphs(a.flag("graphs") && c.size == 1);
     prop->reset();
     prop->advance(0, WARMUP);  // also captures the CUDA graph, if enabled
     prop->synchronize();
+    const double halo0 = halo_seconds(*prop);
 
+    barrier();
     const auto t0 = clk::now();
     prop->advance(WARMUP, steps);
     prop->synchronize();
-    const double secs = std::chrono::duration<double>(clk::now() - t0).count();
+    const double secs =
+        max_over_ranks(std::chrono::duration<double>(clk::now() - t0).count());
+    const double halo = max_over_ranks(halo_seconds(*prop) - halo0);
+    if (!c.root()) return 0;
 
     const double cells = double(pb.grid.updated_cells()) * steps;
     const double mcells = cells / secs / 1e6;
@@ -149,31 +163,49 @@ int cmd_bench(const Args& a) {
     if (be == Backend::CudaHalfD) bytes_per_cell = 10;
     const double gbs = cells * bytes_per_cell / secs / 1e9;
     const std::string label = to_string(be) + (a.flag("graphs") ? "+graphs" : "");
-    std::printf("%s,%s,%d,%d,%d,%.6f,%.1f,%.1f\n", label.c_str(), dbl ? "fp64" : "fp32",
-                nx, nz, steps, secs, mcells, gbs);
+    std::printf("%s,%s,%d,%d,%d,%.6f,%.1f,%.1f", label.c_str(), dbl ? "fp64" : "fp32", nx, nz,
+                steps, secs, mcells, gbs);
+    if (c.size > 1) std::printf(",%d,%.3f", c.size, halo / secs);
+    std::printf("\n");
     return 0;
+}
+
+int run(const std::string& cmd, const Args& a) {
+    if (cmd == "forward") return cmd_forward(a);
+    if (cmd == "bench") return cmd_bench(a);
+    if (cmd == "features") {
+#ifdef WAVE_WITH_CUDA
+        std::printf("cuda ");
+#endif
+        std::printf("%s\n", built_with_mpi() ? "mpi" : "");
+        return 0;
+    }
+    if (world().size > 1) throw std::runtime_error(cmd + " does not support MPI yet");
+#ifdef WAVE_WITH_CUDA
+    if (cmd == "bandwidth") return cmd_bandwidth(a);
+    if (cmd == "rtm") return cmd_rtm(a);
+#endif
+    usage();
+    return 1;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
+    parallel_init(&argc, &argv);
     if (argc < 2) {
-        usage();
+        if (world().root()) usage();
+        parallel_finalize();
         return 1;
     }
-    const std::string cmd = argv[1];
+    int rc = 0;
     try {
-        const Args a(argc, argv, 2);
-        if (cmd == "forward") return cmd_forward(a);
-        if (cmd == "bench") return cmd_bench(a);
-#ifdef WAVE_WITH_CUDA
-        if (cmd == "bandwidth") return cmd_bandwidth(a);
-        if (cmd == "rtm") return cmd_rtm(a);
-#endif
-        usage();
-        return 1;
+        rc = run(argv[1], Args(argc, argv, 2));
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
-        return 2;
+        if (world().size > 1) parallel_abort();
+        rc = 2;
     }
+    parallel_finalize();
+    return rc;
 }

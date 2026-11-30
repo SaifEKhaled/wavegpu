@@ -138,6 +138,7 @@ public:
         P_.half_eta_dt = static_cast<float>(0.5 * pb.eta_max * pb.dt);
         P_.pitch = g_.pitch;
         P_.nx_pad = g_.nx_pad;
+        P_.nx_glob = g_.nx_pad;
         P_.nz_pad = g_.nz_pad;
         P_.nb = g_.nb;
         src_scale_ = scale() / static_cast<float>(g_.dx * g_.dz);
@@ -314,6 +315,7 @@ public:
         P_.half_eta_dt = static_cast<float>(0.5 * pb.eta_max * pb.dt);
         P_.pitch = g_.pitch;
         P_.nx_pad = g_.nx_pad;
+        P_.nx_glob = g_.nx_pad;
         P_.nz_pad = g_.nz_pad;
         P_.nb = g_.nb;
         src_scale_ = FIELD_SCALE / static_cast<float>(g_.dx * g_.dz);

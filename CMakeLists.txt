@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(wavegpu LANGUAGES CXX)
 
 option(WAVE_ENABLE_CUDA "Build the CUDA propagators" ON)
+option(WAVE_ENABLE_MPI "Build with MPI domain decomposition if MPI is found" ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,8 +23,18 @@ target_compile_options(wavecore PRIVATE -Wall -Wextra $<$<CONFIG:Release>:-O3 -m
 
 # The backend factory sits in the executable so wavecore never depends on
 # wavecuda (keeps static link order simple).
-add_executable(wavegpu src/main.cpp src/propagator.cpp)
+add_executable(wavegpu src/main.cpp src/propagator.cpp src/parallel.cpp)
 target_link_libraries(wavegpu PRIVATE wavecore)
+
+if(WAVE_ENABLE_MPI)
+  find_package(MPI COMPONENTS CXX)
+  if(MPI_CXX_FOUND)
+    target_link_libraries(wavegpu PRIVATE MPI::MPI_CXX)
+    target_compile_definitions(wavegpu PRIVATE WAVE_WITH_MPI)
+  else()
+    message(STATUS "MPI not found: building without domain decomposition")
+  endif()
+endif()
 
 if(WAVE_ENABLE_CUDA)
   enable_language(CUDA)

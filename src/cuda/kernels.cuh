@@ -16,12 +16,13 @@ struct StepParams {
     T cx[R + 1];   // ck / dx^2
     T half_eta_dt; // eta_max * dt / 2
     int pitch, nx_pad, nz_pad, nb;
+    int x0, nx_glob;
 };
 
 template <typename T>
 __device__ __forceinline__ T damping(int ix, int iz, const StepParams<T>& P) {
     return P.half_eta_dt *
-           static_cast<T>(sponge_1d(ix, P.nx_pad, P.nb) + sponge_1d(iz, P.nz_pad, P.nb));
+           static_cast<T>(sponge_1d(ix + P.x0, P.nx_glob, P.nb) + sponge_1d(iz, P.nz_pad, P.nb));
 }
 
 // (1 + e) p^{n+1} = 2 p^n - (1 - e) p^{n-1} + v^2 dt^2 lap(p^n),  e = eta dt / 2
@@ -152,7 +153,7 @@ step_stream(const T* __restrict__ p, T* __restrict__ q, const T* __restrict__ v,
                 lap += P.cz[k] * (row[tz + R + k] + row[tz + R - k]);
                 lap += P.cx[k] * (window[R + k] + window[R - k]);
             }
-            const T e = ez + P.half_eta_dt * static_cast<T>(sponge_1d(x, P.nx_pad, P.nb));
+            const T e = ez + P.half_eta_dt * static_cast<T>(sponge_1d(x + P.x0, P.nx_glob, P.nb));
             const std::size_t i = static_cast<std::size_t>(x) * P.pitch + iz;
             q[i] = leapfrog(c, q[i], v[i], lap, e);
         }

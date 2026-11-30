@@ -22,6 +22,7 @@ __device__ __forceinline__ bool band_cell(const PmlParams<T>& Q, int& ix, int& i
     const int n = DIR == 0 ? nx_pad : nz_pad;
     if (j >= 2 * w) return false;
     const int c = j < w ? R + j : n - R - 2 * w + j;
+    if (j >= w && c < R + w) return false;  // narrow grid: bands overlap
     if (DIR == 0) {
         ix = c;
         iz = t + R;

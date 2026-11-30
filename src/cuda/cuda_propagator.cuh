@@ -24,6 +24,9 @@ public:
     std::vector<float> seismogram() override;
     std::vector<float> wavefield() override;
     std::string name() const override;
+    std::size_t value_size() const override { return sizeof(T); }
+    void get_columns(int ix0, int n, void* out) override;
+    void set_columns(int ix0, int n, const void* in) override;
 
     // Raw access for RTM.
     const Grid& grid() const { return g_; }

@@ -55,6 +55,8 @@ CudaPropagator<T>::CudaPropagator(const Problem& pb, Backend kind)
     params_.half_eta_dt = static_cast<T>(0.5 * pb.eta_max * pb.dt);
     params_.pitch = g_.pitch;
     params_.nx_pad = g_.nx_pad;
+    params_.x0 = g_.x0;
+    params_.nx_glob = g_.nx_glob;
     params_.nz_pad = g_.nz_pad;
     params_.nb = g_.nb;
     inv_cell_ = static_cast<T>(1.0 / (g_.dx * g_.dz));
@@ -286,6 +288,20 @@ std::vector<float> CudaPropagator<T>::wavefield() {
         for (int iz = 0; iz < g_.nz; ++iz)
             out[static_cast<std::size_t>(ix) * g_.nz + iz] = static_cast<float>(full[g_.idx(ix, iz)]);
     return out;
+}
+
+template <typename T>
+void CudaPropagator<T>::get_columns(int ix0, int n, void* out) {
+    const std::size_t off = std::size_t(ix0) * g_.pitch, len = std::size_t(n) * g_.pitch * sizeof(T);
+    CUDA_CHECK(cudaMemcpyAsync(out, current() + off, len, cudaMemcpyDeviceToHost, stream_));
+    CUDA_CHECK(cudaStreamSynchronize(stream_));
+}
+
+template <typename T>
+void CudaPropagator<T>::set_columns(int ix0, int n, const void* in) {
+    if (pending_) throw std::logic_error("set_columns during a fused step");
+    const std::size_t off = std::size_t(ix0) * g_.pitch, len = std::size_t(n) * g_.pitch * sizeof(T);
+    CUDA_CHECK(cudaMemcpyAsync(cur_.get() + off, in, len, cudaMemcpyHostToDevice, stream_));
 }
 
 template <typename T>

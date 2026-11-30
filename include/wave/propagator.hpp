@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,11 @@ public:
         }
     }
     virtual void set_use_graphs(bool) {}
+
+    // Raw copy of padded columns [ix0, ix0 + n) of p^n, for MPI halos and gathers.
+    virtual std::size_t value_size() const { return 0; }
+    virtual void get_columns(int, int, void*) { throw std::logic_error("no column access"); }
+    virtual void set_columns(int, int, const void*) { throw std::logic_error("no column access"); }
 
     virtual std::vector<float> seismogram() = 0;  // nt x n_rec, time-major
     virtual std::vector<float> wavefield() = 0;   // current p^n, physical grid only
