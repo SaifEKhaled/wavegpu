@@ -28,6 +28,8 @@ RTX 3050 Laptop GPU.*
   and three mixed-precision ones that store data in fp16 but compute in fp32:
   `halfv` (velocity only), `half` (everything, `__half2` vectorised) and `halfd`
   (p and p^n − p^{n−1}).
+- Runs on several processes with MPI (`mpirun -n 4 wavegpu forward ...`): x-slab
+  decomposition with halo exchange, bit-identical to a single process.
 - Can replay the time loop as CUDA graphs (`--graphs`), 32 steps per graph.
 - Runs RTM. Each shot is modelled on the true model and on a smoothed migration
   model, and subtracting the two removes the direct wave. The residual is then
@@ -178,6 +180,30 @@ problem. Output is bitwise identical either way.
 **8192²** didn't fit under WSL2 (~640 MB per process). Naive fp32 drops to 10.4
 Gcell/s there, probably L2 misses on the x-neighbours (one row is 32 KB).
 
+## MPI
+
+Each rank owns a slab of columns plus 4 halo columns per side. The layout is
+x-major, so a halo is one contiguous block and each step needs two
+`MPI_Sendrecv` calls. Ranks run the same kernels (`cpu`, `naive`, `shared`,
+`stream`) and only need their global x-offset so the sponge or CPML stays on the
+outer edges. On GPUs, halos are staged through the host and each rank picks a
+device by its node-local rank.
+
+Results are the same bits as one process for 2 to 4 ranks, CPU and GPU, sponge
+and CPML (`tests/test_mpi.py`, also run in CI).
+
+![MPI scaling](docs/img/mpi_scaling.png)
+
+On this laptop (one rank per P-core, [bench/mpi_scaling.csv](bench/mpi_scaling.csv)):
+strong scaling at 2048² reaches 5.0x on 6 ranks, and weak scaling stays at 99%
+up to 4 ranks, then drops to 73% at 6 as the ranks start sharing DRAM bandwidth.
+Halo exchange is 3-6% of the time. Adding ranks on the E-cores makes it slower:
+the slabs are equal, so the fast ranks wait for the slow ones in `MPI_Sendrecv`.
+
+I only have one GPU, so multi-GPU scaling isn't measured.
+[scripts/slurm](scripts/slurm) has job scripts for a GPU and a CPU cluster
+(not run on a cluster yet).
+
 ## Absorbing boundaries
 
 The sponge needs a thick layer. Comparing traces against the same shot in a box
@@ -210,7 +236,7 @@ a bit slower for 15x less reflection. 20 s runs at CFL 0.9 stay stable.
 ## Build and run
 
 Needs CMake ≥ 3.20, a C++17 compiler with OpenMP, and optionally the CUDA toolkit
-(tested with 12.6).
+(tested with 12.6) and MPI (tested with Open MPI 5).
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86
@@ -245,6 +271,10 @@ python scripts/bench.py && python scripts/plot_bench.py bench/results.csv --tria
 ./build/wavegpu bench --backend halfd --n 4096 --steps 300
 ./build/wavegpu bench --backend naive --n 256 --steps 2000 --graphs
 python scripts/cfl_sweep.py        # accuracy vs time step, all precisions (~1 min)
+
+# MPI (needs MPI found at configure time)
+mpirun -n 4 ./build/wavegpu forward --backend cpu --constant 2000 --nx 2001 --nz 801 --out out/mpi
+python scripts/mpi_scaling.py
 ```
 
 CI builds the CPU version and runs the analytic tests on GitHub's runners, which
@@ -255,11 +285,11 @@ have no GPU. A second job compiles the CUDA code for sm_80/86/90 in the
 
 ```
 include/wave/   grid layout, stencil coefficients, Problem/Model, Propagator interface
-src/            CPU reference, model handling, CLI
+src/            CPU reference, model handling, CLI, parallel.cpp (MPI slabs, halo exchange)
 src/cuda/       kernels.cuh (fp32/fp64 kernels), half_propagator.cu (fp16 storage, delta form),
-                propagator + CUDA graphs, RTM, bandwidth probe
-tests/          analytic Green's function test, CUDA-vs-CPU, graphs, fp16 regimes
-scripts/        benchmark sweep, plots, data download
+                pml.cuh (CPML), propagator + CUDA graphs, RTM, bandwidth probe
+tests/          analytic Green's function test, CUDA-vs-CPU, graphs, fp16, CPML, MPI
+scripts/        benchmark sweeps, plots, data download; slurm/ job scripts
 ```
 
 ## Limitations and what I'd do next
@@ -267,9 +297,9 @@ scripts/        benchmark sweep, plots, data download
 - Fuse the four CPML kernels into one; they're most of its cost on small grids.
 - RTM stores every k-th snapshot. Checkpointing, or saving only the boundary and
   reconstructing the source wavefield backwards, would remove the memory cost.
-- Single GPU. Domain decomposition with MPI halo exchange (as in the deal.II
-  project) is the natural next step, then a 3D version, where the blocking
-  kernels should finally beat the naive one.
+- Overlap the halo exchange with the interior update, use CUDA-aware MPI to skip
+  the host copies, and measure on a multi-GPU node.
+- A 3D version, where the blocking kernels should finally beat the naive one.
 - Profile the fused kernel with Nsight Compute (needs `NVreg_RestrictProfilingToAdminUsers=0`).
 
 ## References
