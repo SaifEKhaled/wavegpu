@@ -26,6 +26,8 @@ Comm world() { return {}; }
 bool built_with_mpi() { return false; }
 double max_over_ranks(double x) { return x; }
 void barrier() {}
+int node_local_rank() { return 0; }
+void sum_to_root(float*, std::size_t) {}
 std::unique_ptr<Propagator> make_parallel_propagator(const Problem& p, Backend b, bool d) {
     return make_propagator(p, b, d);
 }
@@ -67,6 +69,28 @@ double max_over_ranks(double x) {
     double m;
     MPI_Allreduce(&x, &m, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
     return m;
+}
+
+int node_local_rank() {
+    if (!active) return 0;
+    MPI_Comm node;
+    int local = 0;
+    MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &node);
+    MPI_Comm_rank(node, &local);
+    MPI_Comm_free(&node);
+    return local;
+}
+
+void sum_to_root(float* data, std::size_t n) {
+    if (!active) return;
+    const bool root = world().root();
+    // MPI counts are int: reduce in chunks
+    constexpr std::size_t chunk = std::size_t(1) << 30;
+    for (std::size_t i = 0; i < n; i += chunk) {
+        const int m = static_cast<int>(std::min(chunk, n - i));
+        MPI_Reduce(root ? MPI_IN_PLACE : data + i, root ? data + i : nullptr, m, MPI_FLOAT,
+                   MPI_SUM, 0, MPI_COMM_WORLD);
+    }
 }
 
 namespace {
@@ -139,13 +163,9 @@ public:
                                         std::to_string(min_w) + " columns");
 #ifdef WAVE_WITH_CUDA
         if (b != Backend::Cpu) {
-            MPI_Comm node;
-            int local = 0, ndev = 1;
-            MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, c.rank, MPI_INFO_NULL, &node);
-            MPI_Comm_rank(node, &local);
-            MPI_Comm_free(&node);
+            int ndev = 1;
             cudaGetDeviceCount(&ndev);
-            cudaSetDevice(local % ndev);
+            cudaSetDevice(node_local_rank() % ndev);
         }
 #endif
         Local L = localize(g, s_);

@@ -11,6 +11,9 @@
 // The final image is I / (illum + eps): source-illumination normalisation,
 // which removes most of the geometric spreading. A Laplacian is applied in
 // post-processing (scripts/plot_rtm.py) to suppress low-wavenumber noise.
+//
+// Under MPI the shots are dealt round-robin to the ranks, one GPU each, and the
+// partial images are summed on rank 0.
 
 #include <chrono>
 #include <cstdio>
@@ -18,6 +21,7 @@
 
 #include "cuda_propagator.cuh"
 #include "wave/cuda_tools.hpp"
+#include "wave/parallel.hpp"
 #include "wave/survey.hpp"
 
 namespace wave {
@@ -70,6 +74,12 @@ struct HostSnapshots {
 }  // namespace
 
 int cmd_rtm(const Args& a) {
+    const Comm c = world();
+    if (c.size > 1) {
+        int ndev = 1;
+        CUDA_CHECK(cudaGetDeviceCount(&ndev));
+        CUDA_CHECK(cudaSetDevice(node_local_rank() % ndev));
+    }
     const Model mtrue = model_from_args(a);
     const Model msmooth = smooth(mtrue, a.integer("smooth", 10), 3, !a.flag("smooth-water"));
     SurveyParams sp = survey_from_args(a, mtrue);
@@ -81,7 +91,8 @@ int cmd_rtm(const Args& a) {
     const double xs1 = a.num("shot-x1", 0.95 * (mtrue.nx - 1) * mtrue.dx);
     const int k = a.integer("snap-every", 4);
     const std::string out = a.get("out", "out/rtm");
-    make_dirs(out);
+    if (c.root()) make_dirs(out);
+    barrier();
 
     // Both models must use the same dt; the true model has the higher vmax.
     const Problem probe = make_shot_problem(mtrue, sp, xs0, sp.sz);
@@ -91,13 +102,14 @@ int cmd_rtm(const Args& a) {
     const std::size_t nphys = static_cast<std::size_t>(nx) * nz;
     const int nsnap = (nt - 1) / k + 1;
 
-    std::printf("rtm: %dx%d @ %.1f m, nt=%d dt=%.3g ms, %d shots, snapshot every %d steps "
-                "(%d snapshots, %.0f MB host)\n",
-                nx, nz, mtrue.dx, nt, sp.dt * 1e3, nshots, k, nsnap,
-                nsnap * nphys * 4.0 / 1048576.0);
+    if (c.root())
+        std::printf("rtm: %dx%d @ %.1f m, nt=%d dt=%.3g ms, %d shots on %d rank(s), snapshot "
+                    "every %d steps (%d snapshots, %.0f MB host per rank)\n",
+                    nx, nz, mtrue.dx, nt, sp.dt * 1e3, nshots, c.size, k, nsnap,
+                    nsnap * nphys * 4.0 / 1048576.0);
 
     HostSnapshots snaps(static_cast<std::size_t>(nsnap) * nphys);
-    if (!snaps.pinned) std::printf("note: pinned allocation refused, using pageable memory\n");
+    if (!snaps.pinned && c.root()) std::printf("note: pinned allocation refused, using pageable memory\n");
 
     DeviceBuffer<float> image(nphys), illum(nphys), staging(nphys);
     image.zero();
@@ -109,7 +121,7 @@ int cmd_rtm(const Args& a) {
     std::vector<float> keep_obs, keep_res;  // gathers of the middle shot, for plotting
 
     const auto t0 = clk::now();
-    for (int s = 0; s < nshots; ++s) {
+    for (int s = c.rank; s < nshots; s += c.size) {
         const double sx = nshots > 1 ? xs0 + s * (xs1 - xs0) / (nshots - 1) : xs0;
 
         // 1. observed data
@@ -170,20 +182,28 @@ int cmd_rtm(const Args& a) {
         back.synchronize();
 
         const double el = std::chrono::duration<double>(clk::now() - t0).count();
-        std::printf("  shot %2d/%d at x=%6.0f m   %.1f s elapsed\n", s + 1, nshots, sx, el);
+        std::printf("  shot %2d/%d at x=%6.0f m   rank %d   %.1f s elapsed\n", s + 1, nshots,
+                    sx, c.rank, el);
     }
-    const double secs = std::chrono::duration<double>(clk::now() - t0).count();
-    std::printf("rtm done: %.1f s total, %.2f s per shot\n", secs, secs / nshots);
+    const double secs = max_over_ranks(std::chrono::duration<double>(clk::now() - t0).count());
+    if (c.root())
+        std::printf("rtm done: %.1f s total, %.2f s per shot\n", secs, secs / nshots);
 
-    std::vector<float> h(nphys);
-    image.download(h.data(), nphys);
-    write_raw(out + "/image.bin", h);
-    illum.download(h.data(), nphys);
-    write_raw(out + "/illum.bin", h);
+    // the middle shot's gathers are written by whichever rank ran it
+    if (!keep_obs.empty()) {
+        write_raw(out + "/shot_obs.bin", keep_obs);
+        write_raw(out + "/shot_residual.bin", keep_res);
+    }
+    std::vector<float> img(nphys), ill(nphys);
+    image.download(img.data(), nphys);
+    illum.download(ill.data(), nphys);
+    sum_to_root(img.data(), nphys);
+    sum_to_root(ill.data(), nphys);
+    if (!c.root()) return 0;
+    write_raw(out + "/image.bin", img);
+    write_raw(out + "/illum.bin", ill);
     write_raw(out + "/v_true.bin", mtrue.v);
     write_raw(out + "/v_smooth.bin", msmooth.v);
-    write_raw(out + "/shot_obs.bin", keep_obs);
-    write_raw(out + "/shot_residual.bin", keep_res);
 
     char buf[32];
     auto num = [&](double x) {
@@ -201,6 +221,7 @@ int cmd_rtm(const Args& a) {
                                     {"n_rec", std::to_string(probe.n_rec())},
                                     {"snap_every", std::to_string(k)},
                                     {"backend", to_string(be)},
+                                    {"ranks", std::to_string(c.size)},
                                     {"seconds", num(secs)}});
     return 0;
 }

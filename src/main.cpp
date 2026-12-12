@@ -180,10 +180,12 @@ int run(const std::string& cmd, const Args& a) {
         std::printf("%s\n", built_with_mpi() ? "mpi" : "");
         return 0;
     }
+#ifdef WAVE_WITH_CUDA
+    if (cmd == "rtm") return cmd_rtm(a);
+#endif
     if (world().size > 1) throw std::runtime_error(cmd + " does not support MPI yet");
 #ifdef WAVE_WITH_CUDA
     if (cmd == "bandwidth") return cmd_bandwidth(a);
-    if (cmd == "rtm") return cmd_rtm(a);
 #endif
     usage();
     return 1;

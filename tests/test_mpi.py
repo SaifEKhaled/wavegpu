@@ -59,3 +59,29 @@ def test_too_many_ranks_is_an_error():
         res = forward(4, d, backend="cpu", boundary="cpml", nx=60)
         assert res.returncode != 0
         assert "too many ranks" in res.stderr
+
+
+@pytest.mark.skipif("cuda" not in features(), reason="rtm needs CUDA")
+@pytest.mark.parametrize("ranks", [2, 3])
+def test_rtm_shots_split_over_ranks(ranks):
+    with tempfile.TemporaryDirectory() as d:
+        v = np.full((160, 80), 1.5, np.float32)
+        v[:, 40:] = 2.5
+        v.tofile(os.path.join(d, "m.bin"))
+        argv = [wavedata.find_binary(), "rtm", "--model", os.path.join(d, "m.bin"),
+                "--nx", "160", "--nz", "80", "--dx", "10", "--dz", "10", "--vscale", "1000",
+                "--f0", "15", "--tmax", "0.6", "--nb", "20", "--sz", "20", "--rec-z", "20",
+                "--rec-dx", "10", "--nshots", "5", "--smooth", "5"]
+        images = []
+        for n in (1, ranks):
+            out = os.path.join(d, f"r{n}")
+            cmd = argv + ["--out", out]
+            if n > 1:
+                cmd = [MPIRUN, "--oversubscribe", "-n", str(n)] + cmd
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            assert res.returncode == 0, res.stderr
+            images.append(np.fromfile(os.path.join(out, "image.bin"), np.float32))
+        a, b = images
+        assert np.abs(a).max() > 0
+        # partial images are summed in a different order: not bit-identical
+        assert np.abs(a - b).max() <= 1e-5 * np.abs(a).max()
