@@ -1,5 +1,7 @@
 # wavegpu
 
+[![ci](https://github.com/SaifEKhaled/wavegpu/actions/workflows/ci.yml/badge.svg)](https://github.com/SaifEKhaled/wavegpu/actions/workflows/ci.yml)
+
 2D acoustic wave propagation on the GPU, and reverse-time migration (RTM) of the
 Marmousi model on top of it. C++17/CUDA, with an OpenMP CPU reference that every
 kernel is checked against.
@@ -8,6 +10,16 @@ I started this after the FEM wave-equation project for Numerical Methods for PDE
 ([nmpde-project](https://github.com/SaifEKhaled/nmpde-project)), mostly to find out
 what actually limits a stencil code on a GPU. The short answer is memory bandwidth.
 The longer answer is in the benchmarks below.
+
+**At a glance**
+
+- Seven CUDA kernels plus an OpenMP reference; the fp32 kernel runs at 98% of
+  measured DRAM bandwidth, and fp16 storage reaches 1.7x that throughput.
+- MPI domain decomposition, bit-identical to one process; 5.0x strong scaling on
+  6 ranks, SLURM job scripts included.
+- CPML absorbing boundary: 15x less reflection than a sponge 6x thicker.
+- Checked against an exact solution (second-order convergence) and every GPU
+  kernel against the CPU; CI runs the CPU and MPI tests and compiles the CUDA code.
 
 ![RTM image of Marmousi](docs/img/rtm_marmousi.png)
 
