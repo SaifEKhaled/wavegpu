@@ -16,15 +16,15 @@ The longer answer is in the benchmarks below.
 - Seven CUDA kernels plus an OpenMP reference; the fp32 kernel runs at 98% of
   measured DRAM bandwidth, and fp16 storage reaches 1.7x that throughput.
 - MPI domain decomposition, bit-identical to one process; 5.0x strong scaling on
-  6 ranks, SLURM job scripts included.
+  6 ranks. RTM shots spread over ranks/GPUs. SLURM job scripts included.
 - CPML absorbing boundary: 15x less reflection than a sponge 6x thicker.
 - Checked against an exact solution (second-order convergence) and every GPU
   kernel against the CPU; CI runs the CPU and MPI tests and compiles the CUDA code.
 
 ![RTM image of Marmousi](docs/img/rtm_marmousi.png)
 
-*64 shots, 10 Hz Ricker, 7.5 m grid (1601 x 401), 3.5 s records. 130 s total on an
-RTX 3050 Laptop GPU.*
+*64 shots, 10 Hz Ricker, 7.5 m grid (1601 x 401), 3.5 s records. 117 s total on an
+RTX 3050 Laptop GPU (95 s with two MPI ranks sharing it).*
 
 ![one shot through Marmousi](docs/img/marmousi_shot.gif)
 
@@ -212,6 +212,14 @@ up to 4 ranks, then drops to 73% at 6 as the ranks start sharing DRAM bandwidth.
 Halo exchange is 3-6% of the time. Adding ranks on the E-cores makes it slower:
 the slabs are equal, so the fast ranks wait for the slow ones in `MPI_Sendrecv`.
 
+RTM is parallel over shots instead, which is how production migration runs:
+`mpirun -n 8 wavegpu rtm ...` deals the shots round-robin to the ranks (one GPU
+each), and the partial images and illumination are summed on rank 0 with
+`MPI_Reduce`. The image matches one process to 1e-5 relative (the sum order
+changes, so not bit for bit). With two ranks on this one GPU the 64-shot
+Marmousi run goes from 117 s to 95 s, because one rank's snapshot copies to host
+overlap the other's kernels. More ranks don't fit: each holds 2.1 GB of snapshots.
+
 I only have one GPU, so multi-GPU scaling isn't measured.
 [scripts/slurm](scripts/slurm) has job scripts for a GPU and a CPU cluster
 (not run on a cluster yet).
@@ -286,6 +294,7 @@ python scripts/cfl_sweep.py        # accuracy vs time step, all precisions (~1 m
 
 # MPI (needs MPI found at configure time)
 mpirun -n 4 ./build/wavegpu forward --backend cpu --constant 2000 --nx 2001 --nz 801 --out out/mpi
+mpirun -n 2 ./build/wavegpu rtm ...   # same options as above, shots split over ranks
 python scripts/mpi_scaling.py
 ```
 
@@ -300,7 +309,7 @@ include/wave/   grid layout, stencil coefficients, Problem/Model, Propagator int
 src/            CPU reference, model handling, CLI, parallel.cpp (MPI slabs, halo exchange)
 src/cuda/       kernels.cuh (fp32/fp64 kernels), half_propagator.cu (fp16 storage, delta form),
                 pml.cuh (CPML), propagator + CUDA graphs, RTM, bandwidth probe
-tests/          analytic Green's function test, CUDA-vs-CPU, graphs, fp16, CPML, MPI
+tests/          analytic Green's function test, CUDA-vs-CPU, graphs, fp16, CPML, MPI (incl. RTM)
 scripts/        benchmark sweeps, plots, data download; slurm/ job scripts
 ```
 
